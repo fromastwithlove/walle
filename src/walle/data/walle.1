@@ -663,9 +663,19 @@ Older output is still in Claude's transcript: ⏎ on the session, or
 .Cm resume ,
 opens it again.
 .It
-After updating walle,
+.Nm
+.Cm update
+restarts the list and reloads the tmux settings by itself.
+After a
+.Ql git pull ,
 .Ql Ctrl-A \&[
-twice restarts the list with the new code; the Claude sessions keep running.
+twice restarts the list with the new code, but the status bar and the keys keep
+the old tmux settings until
+.Nm
+.Cm stop
+and
+.Nm ;
+the Claude sessions stay resumable.
 .It
 Light or dark is decided when the list starts, for the list, the popup and the
 tmux bar.
