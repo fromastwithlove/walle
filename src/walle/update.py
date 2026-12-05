@@ -43,13 +43,13 @@ def update(clone=CLONE):
     """Check out the newest release in a clone that follows releases. Returns (message, whether it moved)."""
     if not is_clone(clone):
         raise WalleError("this walle is an installed package, not a clone: update it the way you installed it")
+    # --force: a release tag moved upstream would otherwise stop every later update.
+    r = git(clone, "fetch", "--quiet", "--force", "--tags", "origin", timeout=60)
     branch = git(clone, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
     if branch:
         newest = newest_release(clone)
         follow = f"\nTo follow releases instead: git -C {clone} checkout {newest}" if newest else ""
         return f"This clone is on the branch {branch}, for working on walle: update it with `git pull`.{follow}", False
-    # --force: a release tag moved upstream would otherwise stop every later update.
-    r = git(clone, "fetch", "--quiet", "--force", "--tags", "origin", timeout=60)
     if r.returncode:
         raise WalleError(f"couldn't fetch the releases: {(r.stderr or r.stdout).strip()[:200]}")
     newest = newest_release(clone)

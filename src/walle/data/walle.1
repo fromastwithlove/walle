@@ -201,10 +201,12 @@ and check out the newest
 .Ql v Ns Ar X.Y.Z .
 A running workspace reloads its tmux settings and restarts the list with the
 new code; Claude and the shells keep running.
-It only moves a clone that's on a release.
-On a branch, where you work on walle, it leaves the clone alone and says to use
+It only moves a clone that's on a release, and refuses while it has local
+changes.
+On a branch, where you work on walle, it fetches only the tags, leaves the
+branch and the files alone, and says to use
 .Ql git pull ,
-and it refuses while the clone has local changes.
+or which release to check out to follow releases instead.
 An installed package updates with the tool that installed it.
 .It Fl -version
 Print the version: a release like

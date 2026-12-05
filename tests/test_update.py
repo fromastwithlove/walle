@@ -88,14 +88,26 @@ def test_version_counts_the_commits_since_the_release(clone):
     assert shown.startswith("0.10.0-1-g")
 
 
-def test_update_on_a_branch_fetches_nothing(clone):
+def test_update_on_a_branch_points_to_a_release_pushed_since(clone):
     clone, work = clone
     git(clone, "checkout", "-q", "main")
+    head = git(clone, "rev-parse", "HEAD")
+    commit(work, "src/walle/__init__.py", '__version__ = "0.11.0"\n')
     git(work, "tag", "-a", "v0.11.0", "-m", "v0.11.0")
-    git(work, "push", "-q", "--tags", "origin")
-    message, _ = update(clone)
-    assert "checkout v0.10.0" in message
-    assert git(clone, "tag", "--list", "v0.11.0") == ""
+    git(work, "push", "-q", "--tags", "origin", "main")
+    message, moved = update(clone)
+    assert not moved
+    assert "checkout v0.11.0" in message
+    assert git(clone, "rev-parse", "HEAD") == head
+
+
+def test_update_on_a_branch_offline_points_to_the_newest_release_it_has(clone):
+    clone, _ = clone
+    git(clone, "checkout", "-q", "main")
+    git(clone, "remote", "set-url", "origin", str(clone.parent / "gone.git"))
+    message, moved = update(clone)
+    assert not moved
+    assert "git pull" in message and "checkout v0.10.0" in message
 
 
 def test_update_on_a_branch_without_releases_points_to_git_pull(tmp_path):
