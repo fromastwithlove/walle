@@ -154,6 +154,37 @@ def context_role(tokens, share, model):
     return "costly" if share >= 0.75 else "cost" if share >= 0.5 else "muted"
 
 
+LABEL = "label"
+
+
+def flow(parts, room, cap):
+    """Lay (text, attr, kind) parts into rows of room columns. A separator (kind True) never starts or ends a row;
+    the part after a LABEL starts beside it, wrapped from there, so the label never ends a row alone."""
+    rows, row, used = [], [], 0
+    for text, attr, kind in parts:
+        if used + len(text) > room and row:
+            if row[-1][2] == LABEL and used < room:
+                row.append((text[:room - used], attr, False))
+                text = text[room - used:]
+            elif row[-1][2] is True:
+                row.pop()
+            rows.append(row)
+            row, used = [], 0
+        if kind is True and not row:
+            continue
+        text = text.lstrip() if not row else text
+        while len(text) > room:
+            rows.append([(text[:room], attr, False)])
+            text = text[room:]
+        row.append((text, attr, kind))
+        used += len(text)
+    if row and row[-1][2] is True:
+        row.pop()
+    if row:
+        rows.append(row)
+    return [[(t, a) for t, a, _ in r] for r in rows[:cap]]
+
+
 def make_palette(curses, theme="dark"):
     """Colours by role, for a dark or light background; plain attributes on 8-colour terminals."""
     rich = curses.has_colors() and curses.COLORS >= 256
@@ -463,33 +494,11 @@ def tui():
             stdscr.refresh()
             return
         # Details of the highlighted session, wrapped to the width: folder, then git state, messages and cost
-        def flow(parts, cap):
-            """Lay (text, attr, is_separator) parts into rows of the list's width; separators never start a row."""
-            rows, row, used, room = [], [], 0, max(1, w - 2)
-            for text, attr, sep in parts:
-                if used + len(text) > room and row:
-                    if row[-1][2]:
-                        row.pop()
-                    rows.append(row)
-                    row, used = [], 0
-                if sep and not row:
-                    continue
-                text = text.lstrip() if not row else text
-                while len(text) > room:
-                    rows.append([(text[:room], attr, False)])
-                    text = text[room:]
-                row.append((text, attr, sep))
-                used += len(text)
-            if row and row[-1][2]:
-                row.pop()
-            if row:
-                rows.append(row)
-            return [[(t, a) for t, a, _ in r] for r in rows[:cap]]
         def spread(left, right):
             """left at the start of the row and right at its end; both flowed on when they don't fit side by side."""
             lw, rw, room = sum(len(x[0]) for x in left), sum(len(x[0]) for x in right), max(1, w - 2)
             if not left or lw + 3 + rw > room:
-                return flow(left + ([("   ", C["rule"], True)] if left else []) + right, 2)
+                return flow(left + ([("   ", C["rule"], True)] if left else []) + right, room, 2)
             return [[(x[0], x[1]) for x in left] + [(" " * (room - lw - rw), C["rule"])] + [(x[0], x[1]) for x in right]]
 
         def folder_line(cur):
@@ -537,7 +546,7 @@ def tui():
             if g and g["gone"]:
                 branch.append(("  gone upstream", C["tag"], False))
             if branch:
-                branch = [("⎇ ", C["muted"], False)] + branch
+                branch = [("⎇ ", C["muted"], LABEL)] + branch
             lead, extra = [], []
             if cur["row"] == "session":
                 # What Claude is doing is left to the mark in the list and the window names.
@@ -555,7 +564,8 @@ def tui():
                 if lead and lead[0][2]:
                     lead.pop(0)
                 extra = [(f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)] if usd else []
-            details += flow(folder_line(cur), 3) + flow(branch + changes, 2) + spread(lead, extra)
+            room = max(1, w - 2)
+            details += flow(folder_line(cur), room, 3) + flow(branch + changes, room, 2) + spread(lead, extra)
         import textwrap
         if view["msg"] != view.get("msg_shown"):
             view["msg_shown"], view["msg_at"] = view["msg"], time.time()

@@ -1,6 +1,6 @@
 import pytest
 
-from walle.tui import context_role, status_look
+from walle.tui import LABEL, context_role, flow, status_look
 
 
 @pytest.mark.parametrize("status, stage, look", [
@@ -21,3 +21,22 @@ def test_status_look_colours_a_status_by_the_words_in_its_name_else_its_stage(st
 ])
 def test_context_role_colours_the_context_by_its_share_of_the_window_claude_compacts_at(tokens, share, model, role):
     assert context_role(tokens, share, model) == role
+
+
+def texts(rows):
+    return ["".join(text for text, _ in row) for row in rows]
+
+
+@pytest.mark.parametrize("name, rows", [
+    ("feature/APP-123-fix-login", ["⎇ feature/APP-123-fix-login", "↑2  +1"]),
+    ("feature/APP-123-fix-the-login", ["⎇ feature/APP-123-fix-the-logi", "n  ↑2  +1"]),
+    ("feature/APP-123-fix-the-login-crash-on-the-checkout-screen", ["⎇ feature/APP-123-fix-the-logi", "n-crash-on-the-checkout-screen"]),
+])
+def test_flow_keeps_a_label_beside_the_part_after_it_and_wraps_that_part_from_there(name, rows):
+    parts = [("⎇ ", 1, LABEL), (name, 2, False), ("  ↑2", 3, False), ("  ", 0, True), ("+1", 4, False)]
+    assert texts(flow(parts, 30, 2)) == rows
+
+
+def test_flow_moves_a_part_that_does_not_fit_to_the_next_row_without_a_separator_at_either_end():
+    parts = [("~/", 1, False), ("projects/", 1, False), ("  ", 0, True), ("my-app", 2, False)]
+    assert texts(flow(parts, 12, 3)) == ["~/projects/", "my-app"]
