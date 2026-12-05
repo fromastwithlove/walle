@@ -1,6 +1,6 @@
 [project]
 name = "walle"
-version = "0.2.0"
+version = "0.2.1"
 description = "A tmux workspace for Claude Code: your sessions in a list on the left, Claude on the right"
 readme = "README.md"
 license = "MIT"
