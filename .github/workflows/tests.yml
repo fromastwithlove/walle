@@ -17,7 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Through setup-uv, so each Python gets its own cache key; two jobs saving the same one make a warning.
+      # Only pushes to main save it: a release runs these tests while the push before it still does.
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
+          save-cache: ${{ github.event_name == 'push' }}
       - run: uv run pytest -q
