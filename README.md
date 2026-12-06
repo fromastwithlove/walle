@@ -54,14 +54,7 @@ ln -s ~/walle/walle ~/.local/bin/walle    # any folder on your PATH
 
 `walle update` moves it to each new release. To work on walle, stay on `main` and update with `git pull`.
 
-To uninstall, stop the workspace and remove what walle keeps. Your worktrees in `<repo>/.worktrees` are your work, so they stay.
-
-```sh
-walle stop
-rm ~/.local/bin/walle
-rm -rf ~/walle ~/.cache/walle ~/.config/walle    # the clone, the cache, your own tmux settings
-security delete-generic-password -s walle-linear    # only if you stored a Linear key
-```
+To uninstall, run `walle uninstall`: it lists what walle left (the workspace, its cache and settings, its git config, your Linear key, the link and the clone), asks, and removes it. Files go to the Trash. Your worktrees in `<repo>/.worktrees` and your Claude sessions are your work, so they stay.
 
 ## Quick start
 
@@ -102,6 +95,7 @@ walle list                     # all sessions (--json for scripts)
 walle issues                   # your Linear cycle and GitHub issues
 walle stop                     # end the workspace; sessions stay resumable
 walle update                   # move to the newest release
+walle uninstall                # remove walle and everything it left; your worktrees stay
 walle help                     # the manual: every command, key and setting
 ```
 

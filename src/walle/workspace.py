@@ -500,17 +500,28 @@ def reload_workspace():
     return True
 
 
-def cmd_stop(yes):
-    """Stop walle's tmux server with everything in it; the conversations stay and can be resumed."""
+def workspace_panes():
+    """[(what runs, window name)] of every pane but the list, or None when walle's tmux isn't running."""
     r = tmux("list-panes", "-a", "-F", "#{@agents_role}\t#{@walle_state}\t#{window_name}\t#{pane_current_command}")
     if r.returncode != 0:
-        return print("walle isn't running.")
+        return None
     panes = [(line.split("\t") + [""] * 4)[:4] for line in r.stdout.splitlines()]
     # Claudes started by walle report their state through its hooks; for anything else, what runs in the pane.
-    rows = [(STATES.get(state, command or "?"), name) for role, state, name, command in panes if role != "sidebar"]
+    return [(STATES.get(state, command or "?"), name) for role, state, name, command in panes if role != "sidebar"]
+
+
+def describe_panes(rows):
+    working = sum(what == STATES["working"] for what, _ in rows)
+    return f"{len(rows)} pane(s)" + (f", {working} of them working" if working else "")
+
+
+def cmd_stop(yes):
+    """Stop walle's tmux server with everything in it; the conversations stay and can be resumed."""
+    rows = workspace_panes()
+    if rows is None:
+        return print("walle isn't running.")
     if rows and not yes:
-        working = sum(what == STATES["working"] for what, _ in rows)
-        print(f"walle runs {len(rows)} pane(s)" + (f", {working} of them working:" if working else ":"))
+        print(f"walle runs {describe_panes(rows)}:")
         width = max(len(what) for what, _ in rows)
         for what, name in rows:
             print(f"  {what:<{width}}  {name}")

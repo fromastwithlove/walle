@@ -16,6 +16,7 @@
   walle sidebar              show or hide the list on the left of the current tmux window
   walle stop [--yes]         stop the workspace and every Claude and shell in it; the sessions stay resumable
   walle update               move walle's clone to the newest release
+  walle uninstall [--yes]    remove walle and everything it left (to the Trash); your worktrees and sessions stay
   walle --version
   walle help                 the manual
 
@@ -212,6 +213,8 @@ def main():
     p = sub.add_parser("stop", help="stop the workspace and everything running in it; sessions stay resumable")
     p.add_argument("--yes", action="store_true")
     sub.add_parser("update", help="move walle's clone to the newest release")
+    p = sub.add_parser("uninstall", help="remove walle and everything it left; your worktrees and sessions stay")
+    p.add_argument("--yes", action="store_true")
     sub.add_parser("help", help="the manual: keys, worktrees and settings")
     a = ap.parse_args()
 
@@ -232,6 +235,9 @@ def main():
         return cmd_stop(a.yes)
     if a.cmd == "update":
         return cmd_update()
+    if a.cmd == "uninstall":
+        from .uninstall import cmd_uninstall
+        return cmd_uninstall(a.yes)
 
     if a.cmd == "issues":
         return cmd_issues(a.json)

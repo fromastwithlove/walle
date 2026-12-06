@@ -41,6 +41,9 @@
 .Nm
 .Cm sessions | sidebar | stop | update | help
 .Nm
+.Cm uninstall
+.Op Fl -yes
+.Nm
 .Fl -version
 .Sh DESCRIPTION
 .Nm
@@ -208,6 +211,44 @@ branch and the files alone, and says to use
 .Ql git pull ,
 or which release to check out to follow releases instead.
 An installed package updates with the tool that installed it.
+.It Cm uninstall
+Remove walle and everything it left on this machine: it stops the workspace,
+then removes the
+.Ql walle.*
+git config of the repos it knows and your global one, its
+.Ql /.worktrees/
+and
+.Ql /vendor/bundle
+lines in their
+.Pa .git/info/exclude ,
+the Linear key in the keychain,
+.Pa ~/.config/walle
+and
+.Pa ~/.cache/walle ,
+every
+.Ql walle
+on your
+.Ev PATH
+that links to the clone, and the clone itself.
+It lists only what exists, with the values of the git config, and asks first,
+unless
+.Fl -yes .
+Files and folders go to the Trash, so Finder can put them back; the clone goes
+with whatever is in it, and the list names its commits on no remote, local
+changes, worktrees and stashes.
+Your worktrees in other repos, their branches and your Claude sessions stay;
+in a repo that still has worktrees,
+.Ql git status
+shows
+.Pa .worktrees/
+once its exclude line is gone.
+It refuses to run inside the workspace, which it would stop.
+An installed package removes everything but itself, and says how to remove
+walle with the tool that installed it, like
+.Ql brew uninstall walle .
+Settings still set in your shell, like
+.Ev WALLE_THEME ,
+are named at the end.
 .It Fl -version
 Print the version: a release like
 .Ql 0.2.0 ,
@@ -618,8 +659,10 @@ Your own tmux settings, read last; a different prefix too
 which the hints then show.
 .It Pa .worktreeinclude
 Gitignored files to copy into a new worktree, one per line.
-.It Pa ~/.cache/walle/issues.json
-The issues from the last fetch, readable only by you; deleting it is safe.
+.It Pa ~/.cache/walle
+The cache: the issues from the last fetch
+.Pq Pa issues.json , No readable only by you ,
+the session index and the context sizes; deleting it is safe.
 .El
 .Sh NOTES
 .Bl -bullet
