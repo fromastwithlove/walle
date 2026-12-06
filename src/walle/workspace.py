@@ -35,10 +35,11 @@ def pane_hook(script, matcher=None):
 
 def set_state(state, main=True):
     """tmux setting the pane's state, or unsetting it (None); main=True also keeps it as the main agent's state,
-    which a permission prompt (main=False) leaves alone."""
+    which a permission prompt (main=False) leaves alone, noting when it asked instead."""
     if not state:
         return f"tmux set -pu {PANE} @walle_state \\; set -pu {PANE} @walle_main"
-    return f"tmux set -p {PANE} @walle_state {state}" + (f" \\; set -p {PANE} @walle_main {state}" if main else "")
+    also = f"set -p {PANE} @walle_main {state}" if main else f"set -p {PANE} @walle_asked $(date +%s)"
+    return f"tmux set -p {PANE} @walle_state {state} \\; {also}"
 
 
 def state_hook(state, matcher=None, main=True):
@@ -290,19 +291,22 @@ def sync_window_names(sessions):
 def pane_scan():
     """One cheap look at this tmux session's panes: a fingerprint that changes when one opens, closes, moves or
     restarts, {pane: state} as walle's hooks left it, {pane: state} the list guessed for a Claude without them,
-    and the pane shown beside the list."""
-    fmt = "#{pane_id} #{window_id} #{pane_pid} #{@agent_session}\t#{@walle_state}\t#{pane_width}\t#{@walle_guess}"
-    me, sig, states, guessed, panes = my_pane(), [], {}, {}, []
+    {pane: (when it asked, the main agent's state)} for the panes waiting for your OK, and the pane shown beside the list."""
+    fmt = ("#{pane_id} #{window_id} #{pane_pid} #{@agent_session}\t#{@walle_state}\t#{pane_width}\t#{@walle_guess}"
+           "\t#{@walle_asked}\t#{@walle_main}")
+    me, sig, states, guessed, prompts, panes = my_pane(), [], {}, {}, {}, []
     for line in tmux("list-panes", "-s", "-t", me or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines():
-        head, state, width, guess = (line.split("\t") + ["", "", ""])[:4]
+        head, state, width, guess, asked, main = (line.split("\t") + [""] * 5)[:6]
         pane, window = (head.split(" ") + [""])[:2]
         sig.append(head)
         if state:
             (guessed if guess else states)[pane] = state
+        if state == "permission" and not guess and asked.isdigit():
+            prompts[pane] = (int(asked), main)
         panes.append((pane, window, int(width or 0)))
     my_window = next((w for p, w, _ in panes if p == me), None)
     beside = [(width, p) for p, w, width in panes if w == my_window and p != me]
-    return "\n".join(sig), states, guessed, max(beside)[1] if beside else None
+    return "\n".join(sig), states, guessed, prompts, max(beside)[1] if beside else None
 
 
 def find_pane(s, panes):

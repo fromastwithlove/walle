@@ -231,6 +231,19 @@ def claude_sessions():
     return sessions
 
 
+def answered(s, asked):
+    """Claude's status once you answered the permission prompt it showed at asked (epoch seconds), else None.
+    No hook fires on the answer, but Claude rewrites its own record in ~/.claude/sessions at once."""
+    try:
+        record = json.loads((CLAUDE / "sessions" / f"{int(s['pid'])}.json").read_text())
+        status, at = record.get("status"), record.get("statusUpdatedAt")
+        # asked is the hook's whole second; Claude writes "waiting" just before the hook, so a later status is the answer.
+        fresh = record.get("sessionId") == s["id"] and at / 1000 >= asked
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return status if fresh and status in ("busy", "idle") else None
+
+
 def session_state(s, hook=None, since=0, checked=0):
     """A running session's key in STATES, or None when nothing tells. hook is the state walle's hooks left on its
     pane, first seen at since; checked is when Claude's own status was read."""

@@ -205,6 +205,29 @@ def test_claude_gets_walles_status_line_with_its_hooks(monkeypatch):
     assert passed["statusLine"]["command"].endswith("_statusline") and "Stop" in passed["hooks"]
 
 
+def test_permission_hook_notes_when_it_asked_and_leaves_the_main_state(tmp_path):
+    fake, said = tmp_path / "tmux", tmp_path / "said"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {said}\n')
+    fake.chmod(0o755)
+    hook = workspace.WALLE_HOOKS["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMUX_PANE": "%9"}
+    subprocess.run(["sh", "-c", hook], env=env, check=True, input="{}", text=True)
+    words = said.read_text().split()
+    assert words[words.index("@walle_state") + 1] == "permission"
+    assert words[words.index("@walle_asked") + 1].isdigit() and "@walle_main" not in words
+
+
+def test_pane_scan_lists_the_panes_waiting_for_your_ok_with_when_they_asked(fake_tmux):
+    state, _ = fake_tmux
+    state["panes"] = [("%2 @1 2 claude:a", "permission", 128, "", "1796577449", "working"),
+                      ("%3 @2 3 claude:b", "permission", 128, "", "", "working"),
+                      ("%4 @3 4 claude:c", "working", 128, "", "1796577449", "working"),
+                      ("%5 @4 5 claude:d", "permission", 128, "1", "1796577449", "")]
+    _, states, guessed, prompts, _ = workspace.pane_scan()
+    assert prompts == {"%2": (1796577449, "working")}
+    assert states == {"%2": "permission", "%3": "permission", "%4": "working"} and guessed == {"%5": "permission"}
+
+
 def test_reload_rereads_the_settings_and_restarts_only_the_list(fake_tmux, monkeypatch):
     state, calls = fake_tmux
     state["panes"] = [LIST, BESIDE]

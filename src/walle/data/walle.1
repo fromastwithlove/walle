@@ -646,6 +646,13 @@ and searches with its own keys.
 .It
 The marks change as Claude works; new sessions, model, context, cost and git
 state follow within 5 seconds.
+No hook fires when you answer a permission prompt, so the
+.Sq \&!
+clears from Claude's own record in
+.Pa ~/.claude/sessions
+instead, a second or so later; with a Claude Code that doesn't keep it, the
+.Sq \&!
+stays until the allowed tool finishes.
 A Claude you start yourself with
 .Ql claude
 in a walle shell gets no hooks, so its mark comes from Claude's own status

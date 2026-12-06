@@ -11,8 +11,8 @@ from pathlib import Path
 
 from .common import HOME, WalleError, age, size
 from .sessions import (
-    SPINNER, agents_error, all_sessions, cmd_resume, last_turn, listed_worktrees, move_to_trash, project_roots,
-    session_state, tree
+    SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, move_to_trash,
+    project_roots, session_state, tree
 )
 from .issues import (
     REFRESH as ISSUES_REFRESH, branch_type, known_repos, load_cache, refresh as refresh_issues, remember_team,
@@ -314,7 +314,7 @@ def tui():
 
     def scan():
         """Read the panes' hook states, noting when each was first seen; True when the panes themselves changed."""
-        sig, states, view["guessed"], view["beside"] = pane_scan()
+        sig, states, view["guessed"], prompts, view["beside"] = pane_scan()
         seen, now = view.setdefault("seen", {}), time.time()
         for pane, state in states.items():
             if seen.get(pane, (None,))[0] != state:
@@ -323,6 +323,11 @@ def tui():
         # No hook fires on Esc; the transcript says at once that the turn ended.
         by_ref, tails = {x["ref"]: x for x in view["all"]}, view.setdefault("tails", {})
         for ref, pane in view.get("pane_of", {}).items():
+            if pane in prompts and ref in by_ref:
+                asked, main = prompts[pane]
+                status = answered(by_ref[ref], asked)
+                if status:
+                    settle(pane, "idle" if status == "idle" else main or "working")
             if states.get(pane) in ("working", "permission", "asking") and ref in by_ref:
                 path = by_ref[ref]["paths"][0]
                 try:
@@ -353,11 +358,11 @@ def tui():
                 tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_guess")
         view["guessed"] = {p: s for p, s in wanted.items() if s}
 
-    def settle(pane):
-        """Turn a state the hooks left behind into idle, on the pane too, so the window names follow."""
-        if view["states"].get(pane) not in (None, "idle"):
-            tmux("set-option", "-p", "-t", pane, "@walle_state", "idle", ";", "set-option", "-p", "-t", pane, "@walle_main", "idle")
-            view["states"][pane], view["seen"][pane] = "idle", ("idle", time.time())
+    def settle(pane, state="idle"):
+        """Replace a state the hooks left behind (with idle, unless told), on the pane too, so the window names follow."""
+        if view["states"].get(pane) not in (None, state):
+            tmux("set-option", "-p", "-t", pane, "@walle_state", state, ";", "set-option", "-p", "-t", pane, "@walle_main", state)
+            view["states"][pane], view["seen"][pane] = state, (state, time.time())
 
     def state_for(s):
         pane = view.get("pane_of", {}).get(s["ref"])
