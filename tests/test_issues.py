@@ -78,6 +78,33 @@ def test_github_lists_all_issues_of_your_own_repo_and_only_yours_elsewhere(http,
     assert calls[-1][2] == issues.GITHUB_PAGES and calls[-1][1]["X-GitHub-Api-Version"] == "2022-11-28"
 
 
+def test_github_issues_go_by_open_milestone_due_soonest_then_undated_oldest_then_none(http, monkeypatch, repo):
+    git(repo, "remote", "set-url", "origin", "git@github.com:me/app.git")
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
+    answers, _ = http
+    answers["https://api.github.com/user"] = {"login": "me"}
+
+    def milestone(number, due=None, state="open"):
+        return {"number": number, "title": f"M{number}", "state": state, "due_on": due}
+
+    older, newer = milestone(1), milestone(2)
+    soon, sooner, done = milestone(3, "2027-02-01T08:00:00Z"), milestone(4, "2027-01-01T08:00:00Z"), milestone(5, state="closed")
+    found = [(1, None), (2, older), (3, soon), (4, newer), (5, sooner), (6, done), (7, sooner), (8, older)]
+    answers["https://api.github.com/repos/me/app/issues"] = [{**github_issue(n), "milestone": m} for n, m in found]
+    got = issues.github_issues(str(repo))
+    assert [i["number"] for i in got] == [5, 7, 3, 2, 8, 4, 1, 6]
+    assert (got[0]["milestone"], got[0]["due"]) == ("M4", issues.iso_ms("2027-01-01T08:00:00Z"))
+    assert got[3]["milestone"] == "M1" and got[3]["due"] is None
+    assert "milestone" not in got[-1] and "milestone" not in got[-2]
+
+
+def test_until_says_when_a_milestone_is_due(monkeypatch):
+    monkeypatch.setattr(issues.time, "time", lambda: 1_000_000)
+    assert issues.until((1_000_000 + 5 * 86400) * 1000, "due", "overdue") == "due in 5d"
+    assert issues.until(999_000 * 1000, "due", "overdue") == "overdue"
+    assert issues.until((1_000_000 + 3 * 3600) * 1000) == "ends in 3h"
+
+
 class Page:
     def __init__(self, body, link=None):
         self.body, self.headers = body, {"Link": link} if link else {}

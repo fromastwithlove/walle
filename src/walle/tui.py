@@ -61,6 +61,7 @@ HELP = [
     ("◐ ○ ◌", "started, to do, backlog; yellow, green review, blue testing, red blocked"),
     ("⇈ ↑ = ↓", "priority: urgent, high, medium, low"),
     ("⑂ my-app", "the repo of the issue's worktree; green until it exists, ? until picked"),
+    ("⚑ 0.3", "a GitHub issue's open milestone and when it's due; issues go by it, due soonest first"),
     ("◷ 4d ago", "the issue's last update"),
     ("✓ 2m  ✕ 2m", "a heading's issues checked 2 minutes ago; ✕ the check since then failed"),
     ("", ""),
@@ -125,6 +126,12 @@ STAGE_ICONS = {"started": "◐", "unstarted": "○", "backlog": "◌", "triage":
 STATUS_WORDS = (("block", "error"), ("test", "sync"), ("qa", "sync"), ("verif", "sync"), ("review", "success"))
 STAGE_ROLES = {"started": "cost", "completed": "done"}
 PRIORITIES = {1: ("⇈", "urgent", "error"), 2: ("↑", "high", "note"), 3: ("=", "medium", "muted"), 4: ("↓", "low", "muted")}
+
+
+def ends_role(ms, past="muted"):
+    """The colour role of a cycle's end or a milestone's due date: green, orange from 3 days left, red on the last day."""
+    left = (ms or 0) / 1000 - time.time()
+    return past if left <= 0 else "error" if left < 86400 else "note" if left < 4 * 86400 else "success"
 
 
 def status_look(issue):
@@ -419,7 +426,7 @@ def tui():
         return text[:room - 1] + "…"
 
     def issue_details(cur, C, spread):
-        """Below the Issues tab: a line each for an issue's status and priority, its repo, its last update; when a
+        """Below the Issues tab: a line each for an issue's status, priority and milestone, its repo, its last update; when a
         heading was checked."""
         if cur["row"] == "heading":
             error = [(cur["error"], C["error"], False)] if cur.get("error") else []
@@ -435,6 +442,10 @@ def tui():
         if cur.get("priority") in PRIORITIES:
             icon, word, role = PRIORITIES[cur["priority"]]
             status += [("  ", C["rule"]), (f"{icon} {word}", C[role])]
+        if cur.get("milestone"):
+            status += [("  ", C["rule"]), ("⚑ ", C["muted"]), (cur["milestone"], C["soft"])]
+            if cur.get("due"):
+                status += [(" ", C["rule"]), (until(cur["due"], "due", "overdue"), C[ends_role(cur["due"], "error")])]
         root, (folder, _) = issue_root(cur), issue_session(cur)
         # The repo its worktree goes in: green until it exists; ? when ⏎ will ask.
         where = [("⑂ ", C["tag"] if folder else C["success"]), (os.path.basename(root) if root else "?", C["text"])]
@@ -612,8 +623,7 @@ def tui():
                 title = fit(s["title"], w - 4, selected)
                 stdscr.addnstr(y, 3, title, w - 4, C["project"])
                 x = 3 + len(title)
-                left = (s.get("ends") or 0) / 1000 - time.time()
-                ends = C["muted"] if left <= 0 else C["error"] if left < 86400 else C["note"] if left < 4 * 86400 else C["success"]
+                ends = C[ends_role(s.get("ends"))]
                 for text, attr in ((f"  {s['note']}", C["note"]), (f"  {until(s['ends'])}" if s.get("ends") else "", ends),
                                    (f"  {s['error']}" if s.get("error") else "", C["error"])):
                     if text and x + len(text) <= w - 1:

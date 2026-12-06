@@ -137,6 +137,20 @@ def github_tokens(owner, name):
         yield r.stdout.strip()
 
 
+def open_milestone(issue):
+    m = issue.get("milestone")
+    return m if m and m.get("state") == "open" else None
+
+
+def milestone_order(issue):
+    """Open milestones first, those due soonest leading, then those without a due date, oldest first; then the rest."""
+    m = open_milestone(issue)
+    if not m:
+        return (2, 0, 0)
+    due = iso_ms(m.get("due_on"))
+    return (0 if due else 1, due or 0, m.get("number") or 0)
+
+
 def github_issues(root):
     """Open issues of root's GitHub repo: all of them when your account owns it, else those assigned to you.
     None when it isn't on GitHub or there's no credential for it."""
@@ -157,12 +171,14 @@ def github_issues(root):
                 refused = e.code
                 continue
             raise SourceError(f"GitHub answered {e.code}")
-        return sorted(({
+        found = sorted((i for i in found if "pull_request" not in i), key=lambda i: (milestone_order(i), i["number"]))
+        return [{
             "ref": f"github:{owner}/{name}#{i['number']}", "key": f"GH-{i['number']}", "label": f"#{i['number']}",
             "number": i["number"], "title": plain(i["title"]), "url": i["html_url"], "status": "open", "stage": "unstarted",
             "labels": [x["name"] for x in i.get("labels", [])], "updated": iso_ms(i["updated_at"]),
             "group": f"github:{root}", "heading": os.path.basename(root), "note": "GitHub", "root": root,
-        } for i in found if "pull_request" not in i), key=lambda i: i["number"])
+            **({"milestone": plain(m["title"]), "due": iso_ms(m.get("due_on"))} if (m := open_milestone(i)) else {}),
+        } for i in found]
     if refused:
         raise SourceError(f"GitHub refused the credentials ({refused})")
     return None
@@ -266,11 +282,11 @@ def worktree_name(issue):
     return " ".join([issue["key"]] + kept)
 
 
-def until(ms):
+def until(ms, word="ends", past="ended"):
     s = (ms or 0) / 1000 - time.time()
     if s <= 0:
-        return "ended"
+        return past
     for unit, n in (("d", 86400), ("h", 3600)):
         if s >= n:
-            return f"ends in {int(s // n)}{unit}"
-    return "ends today"
+            return f"{word} in {int(s // n)}{unit}"
+    return f"{word} today"

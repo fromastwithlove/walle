@@ -470,6 +470,12 @@ GitHub: the open issues of each repo walle knows whose
 .Ql origin
 is on GitHub: all of them when your account owns the repo, else only those
 assigned to you, up to 500.
+Those in an open milestone come first: milestones with a due date, the
+soonest first, then those without one, the oldest first; then the issues in
+no open milestone.
+Within each, issues go by number.
+Give milestones due dates to set their order; a repo without milestones
+lists its issues by number.
 walle knows a repo when a session ran in it or in a folder inside it, or when
 Claude ever ran there: the folders listed in
 .Pa ~/.claude.json ,
@@ -513,8 +519,12 @@ to do, and every open GitHub issue
 backlog or triage
 .El
 .Pp
-Below the list, a line each: the issue's status and priority in words; the
-repo its worktree goes in, like
+Below the list, a line each: the issue's status and priority in words, and
+a GitHub issue's open milestone with when it's due, like
+.Ql ⚑ 0.3 due in 5d
+.Po green, orange from 3 days left, red on the last day and once overdue
+.Pc ;
+the repo its worktree goes in, like
 .Ql ⑂ my-app
 .Po green until the worktree exists,
 .Ql ⑂ \&?

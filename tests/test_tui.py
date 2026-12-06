@@ -1,6 +1,6 @@
 import pytest
 
-from walle.tui import LABEL, context_role, flow, status_look
+from walle.tui import LABEL, context_role, ends_role, flow, status_look
 
 
 @pytest.mark.parametrize("status, stage, look", [
@@ -40,3 +40,9 @@ def test_flow_keeps_a_label_beside_the_part_after_it_and_wraps_that_part_from_th
 def test_flow_moves_a_part_that_does_not_fit_to_the_next_row_without_a_separator_at_either_end():
     parts = [("~/", 1, False), ("projects/", 1, False), ("  ", 0, True), ("my-app", 2, False)]
     assert texts(flow(parts, 12, 3)) == ["~/projects/", "my-app"]
+
+
+@pytest.mark.parametrize("left, role", [(-60, "error"), (3600, "error"), (2 * 86400, "note"), (5 * 86400, "success")])
+def test_ends_role_turns_orange_from_3_days_and_red_on_the_last_day(monkeypatch, left, role):
+    monkeypatch.setattr("walle.tui.time.time", lambda: 1_000_000)
+    assert ends_role((1_000_000 + left) * 1000, "error") == role
