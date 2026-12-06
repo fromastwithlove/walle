@@ -1,8 +1,12 @@
 # walle
 
 [![Tests](https://github.com/fromastwithlove/walle/actions/workflows/tests.yml/badge.svg)](https://github.com/fromastwithlove/walle/actions/workflows/tests.yml)
+![macOS 15+](https://img.shields.io/badge/macOS-15%2B-lightgrey)
+![No dependencies](https://img.shields.io/badge/python%20packages-none-lightgrey)
 
-A tmux workspace for [Claude Code](https://claude.com/claude-code): your sessions in a list on the left, Claude on the right. Start each ticket in its own git worktree, and remove it again in one step, caches included.
+Run several [Claude Code](https://claude.com/claude-code) sessions at once and see which one needs you. walle is a tmux workspace for Claude Code on macOS: your sessions in a list on the left, Claude on the right, and each ticket in its own git worktree, removed again in one step, caches included.
+
+[Install](#install) | [Quick start](#quick-start) | [Keys](#keys) | [Commands](#commands) | [FAQ](#faq) | [Issues](https://github.com/fromastwithlove/walle/issues)
 
 ```
  Sessions 4   Issues 7           │
@@ -13,7 +17,7 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
      ⑂ ABC-123  ✎2                │
    !     5m  Login screen         │
    other-repo                     │
-       3d  Refactor parser        │
+   ●   1h  Refactor parser        │
                                   │
  ⎇ main  ↑1  ✎2                   │
  opus 5.5 high  42k ctx ↻1        │
@@ -24,14 +28,22 @@ A tmux workspace for [Claude Code](https://claude.com/claude-code): your session
  / search     space mark          │
  tab issues   ? more              │
 ──────────────────────────────────│
- walle 14:03:27 │ cpu 17% mem 0.8G │ ✻ Add dark mode   ! Login screen
+ walle 14:03:27 │ cpu 17% mem 0.8G │ ✻ Add dark mode   ! Login screen   ● Refactor parser
 ```
 
-`✻` Claude is working, `!` it needs your OK or an answer, `●` it's waiting for you. Below the list: the selected session's branch, git state, model, effort, context and cost. Deleted sessions go to the macOS Trash.
+`✻` Claude is working, `!` it needs your OK or an answer, `●` it's waiting for you. The status bar shows the same marks, so you see a `!` from any window. Below the list: the selected session's branch, git state, model, effort, context and cost.
+
+## Why walle
+
+- **Every Claude at a glance.** Start as many as you like; the marks tell you which one to look at next.
+- **A worktree per ticket.** Each gets its own folder and branch, and one key removes the folder, its sessions and its Xcode caches. The branch goes only once its work is on `origin`.
+- **Leaves your setup alone.** walle runs its own tmux server, so `~/.tmux.conf` and your tmux sessions aren't touched. Your Claude settings stay as they are: the Claudes walle starts get its hooks and status line through `claude --settings`, and that status line still runs yours.
+- **Hard to lose work.** Deleted sessions go to the macOS Trash, so Finder can bring them back. Your Linear and GitHub issues are only read, never changed.
+- **Nothing to install but walle.** Python 3.9+ (macOS's own `python3` is fine), no packages.
 
 ## Install
 
-macOS 15 or newer with tmux 3.3 or newer, git, Python 3.9+ (macOS's own `python3` is fine) and Claude Code. No Python packages.
+You need macOS 15 or newer, tmux 3.3 or newer, git, Python 3.9+ and Claude Code.
 
 ```sh
 git clone https://github.com/fromastwithlove/walle.git ~/walle
@@ -42,9 +54,45 @@ ln -s ~/walle/walle ~/.local/bin/walle    # any folder on your PATH
 
 `walle update` moves it to each new release. To work on walle, stay on `main` and update with `git pull`.
 
-Your Claude settings stay untouched: the Claudes walle starts get its hooks and status line through `claude --settings`, and that status line still runs yours.
+To uninstall, stop the workspace and remove what walle keeps. Your worktrees in `<repo>/.worktrees` are your work, so they stay.
 
-## Use
+```sh
+walle stop
+rm ~/.local/bin/walle
+rm -rf ~/walle ~/.cache/walle ~/.config/walle    # the clone, the cache, your own tmux settings
+security delete-generic-password -s walle-linear    # only if you stored a Linear key
+```
+
+## Quick start
+
+1. `walle` in a repo opens the workspace. Run it again later to come back.
+2. `t` and a ticket like `ABC-123`: walle finds or creates its branch, makes `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. Or press `tab` and `⏎` on one of your issues.
+3. Start another one the same way, and go do something else. When a Claude needs you, its name shows `!` in the status bar.
+4. `⇧→` to answer it, `⇧←` back to the list, `⏎` to open another session.
+5. Once the work is merged, `⌫` on the worktree removes it.
+
+The Issues tab is optional: it lists your Linear cycle with a personal API key in the macOS keychain, and the open GitHub issues of the repos walle knows with git's credential for the repo, or `gh`. Without either it has nothing to show and asks for nothing. Setup in `walle help`; how tokens are kept in [SECURITY.md](SECURITY.md).
+
+## Keys
+
+| Key | |
+| --- | --- |
+| `⏎` | open the session; on a project or worktree, a new Claude there |
+| `n` | a new Claude in that folder |
+| `t` | a new worktree, with Claude in it |
+| `s` | a shell in that folder |
+| `⌫` | delete a session, or remove a worktree |
+| `/` | search as you type |
+| `tab` | sessions or issues |
+| `?` | every key |
+| `⇧←` `⇧→` | switch between the list and Claude |
+| `Ctrl-A [` | hide or show the list |
+| `Ctrl-A k` | scroll back through Claude's output |
+| `Ctrl-A d` | detach; everything keeps running |
+
+The prefix is `Ctrl-A`, since Claude uses `Ctrl-B`.
+
+## Commands
 
 ```sh
 walle                          # open the workspace, or come back to it
@@ -57,30 +105,25 @@ walle update                   # move to the newest release
 walle help                     # the manual: every command, key and setting
 ```
 
-In the list, `⏎` opens a session, `n` starts a new Claude, `t` a new worktree, `⌫` deletes, and `?` shows every key. In the workspace the prefix is `Ctrl-A` (Claude has `Ctrl-B`): `Shift ←` `Shift →` switch panes, `Ctrl-A [` hides the list, `Ctrl-A k` scrolls back through Claude's output, `Ctrl-A d` detaches.
+Colours, the list's width, branch types and Claude's first message in a worktree are configurable, some per repo with `git config`; your own tmux settings go in `~/.config/walle/tmux.conf`. See `walle help`.
 
-## Worktrees
+## FAQ
 
-`t` asks for a ticket or name like `ABC-123`, finds its branch locally or on `origin` (or makes a new one like `feature/ABC-123-…` from the default branch), creates `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. `walle clean` or `⌫` removes the folder, its sessions, its Xcode DerivedData (in other repos there is none), and the branch once it's merged. The details are in `walle help`.
+**I already use tmux.** walle runs its own server (`tmux -L walle`) and never reads `~/.tmux.conf`, so the two don't mix. Settings for walle's tmux go in `~/.config/walle/tmux.conf`.
 
-## Issues
+**`Ctrl-A` is my shell's start of line.** `Ctrl-A Ctrl-A` sends it through. Or pick another prefix with `set -g prefix C-s` in `~/.config/walle/tmux.conf`; the hints follow it.
 
-`tab` switches the list to your issues: the Linear cycle you're in (with a personal API key in the macOS keychain) and the open GitHub issues of the repos walle knows (with git's credential for the repo, or `gh`). `⏎` on one opens its worktree, or the new-worktree form filled in from it; `n` starts Claude in its repo, `b` opens it in the browser. They're cached, so the tab shows at once and offline, and walle only reads them. Setup in `walle help`; how tokens are kept in [SECURITY.md](SECURITY.md).
+**Do I need worktrees, Linear or Xcode?** No. `n` starts Claude in any folder, the Issues tab shows only what you've set up, and the Xcode cleanup only happens in repos that have DerivedData.
 
-## Settings
+**Something broke after a Claude Code update.** Problems in Claude Code that walle works around have the [upstream](https://github.com/fromastwithlove/walle/issues?q=is%3Aissue%20state%3Aopen%20label%3Aupstream) label; if yours isn't there, please open an issue.
 
-Environment variables: `WALLE_BRANCH_TYPES`, `WALLE_TICKET_PROMPT`, `WALLE_START`, `WALLE_WIDTH`, `WALLE_THEME`, `WALLE_CLAUDE_TUI` and `WALLE_DERIVED_DATA_ROOT`; the first two can also be set per repo with `git config`. Your own tmux settings go in `~/.config/walle/tmux.conf`. See `walle help`.
+## Similar tools
 
-## Development
+walle is for Claude Code on macOS, with your issues next to your sessions. If that's not you, these also run several agents in tmux, most with a git worktree each: [claude-squad](https://github.com/smtg-ai/claude-squad), [workmux](https://github.com/raine/workmux), [dmux](https://github.com/formkit/dmux) and [claude-tmux](https://github.com/nielsgroen/claude-tmux).
 
-```sh
-./walle            # this clone's code
-uv run pytest      # the tests, with a temporary HOME
-```
+## Contributing
 
-A release: run the Release workflow in the Actions tab and pick patch, minor or major.
-
-Plans are [GitHub issues](https://github.com/fromastwithlove/walle/issues): enhancements, bugs, and [upstream](https://github.com/fromastwithlove/walle/issues?q=is%3Aissue%20state%3Aopen%20label%3Aupstream) ones for Claude Code problems walle works around.
+How to run this clone, the tests and a release: [CONTRIBUTING.md](CONTRIBUTING.md). Plans are [GitHub issues](https://github.com/fromastwithlove/walle/issues).
 
 ## License
 
