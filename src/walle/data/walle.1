@@ -697,8 +697,11 @@ With
 there are no copies, but tmux keeps no history of Claude either; it scrolls
 and searches with its own keys.
 .It
-The marks change as Claude works; new sessions, model, context, cost and git
-state follow within 5 seconds.
+The marks change as Claude works; new sessions, model, context and cost
+follow within 10 seconds, the selected folder's git state within 5, and that
+of the other worktrees in sight within 30.
+The list reads all this in the background, so it answers keys at once even
+while a big build keeps the Mac busy.
 No hook fires when you answer a permission prompt, so the
 .Sq \&!
 clears from Claude's own record in
@@ -709,7 +712,7 @@ stays until the allowed tool finishes.
 A Claude you start yourself with
 .Ql claude
 in a walle shell gets no hooks, so its mark comes from Claude's own status
-every 5 seconds, and
+every 10 seconds, and
 .Ql /clear
 leaves the history.
 Start it with

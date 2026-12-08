@@ -26,9 +26,15 @@ from .workspace import (
 )
 
 
-# Seconds between reloads of the sessions and each folder's git state; a reload takes ~0.25 s of CPU, mostly
-# `claude agents`. The marks don't wait for it: the panes' hook states are read several times a second.
-REFRESH = 5
+# Seconds between reloads of the sessions; a reload takes ~0.25 s of CPU and 150 MB, mostly `claude agents`. The marks
+# don't wait for it: the panes' hook states are read several times a second, and a pane that opens or closes reloads.
+REFRESH = 10
+# Seconds between git checks of the selected row's folder, and of the other worktrees in sight: `git status` takes about
+# half a second of CPU in a big repo.
+GIT_REFRESH, GIT_RESTING = 5, 30
+POLL = 100  # ms between looks at what the worker swapped in, while no key comes
+# What the worker reads into the list's data; nothing else changes them.
+LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside")
 MESSAGE_FOR = 10  # s a message stays in tmux, where keys often go to Claude rather than the list
 MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
 
@@ -256,12 +262,18 @@ def tui():
     if tmux_mode and tmux("show", "-gv", "@walle_theme").stdout.strip() != theme:
         tmux("source-file", str(DATA / f"{theme}.conf"))
 
-    def load():
-        view["checked"] = time.time()
+    # The worker reads the sessions and panes into a copy of these and swaps it in, so drawing never sees half a reload.
+    lock, wake, stop = threading.RLock(), threading.Event(), threading.Event()
+    asks = {"asked": 0, "done": 0, "soon": False}
+    view["gen"] = 0
+
+    def load(live):
+        live["checked"] = time.time()
         sessions = all_sessions()
         if agents_error() and not view.get("agents_warned"):
             view["agents_warned"] = True
             view["msg"] = f"claude agents failed: {agents_error()}. Run claude update for the session marks."
+        live["all"] = sessions
         if tmux_mode:
             # A session sitting in a tmux pane is running.
             panes = tmux_panes()
@@ -269,24 +281,63 @@ def tui():
             for x in sessions:
                 if x["ref"] in in_panes:
                     x["isLive"] = True
-            view["pane_of"] = {x["ref"]: find_pane(x, panes) for x in sessions if x["isLive"]}
+            live["pane_of"] = {x["ref"]: find_pane(x, panes) for x in sessions if x["isLive"]}
             sync_window_names(sessions)
-            view["due"] = time.time() + REFRESH
-            scan()
+            scan(live)
             for x in sessions:
-                if x["ref"] in view["pane_of"] and state_for(x) == "idle":
-                    settle(view["pane_of"][x["ref"]])
-            guess_states(sessions)
-        view["all"] = sessions
-        view["roots"] = project_roots(sessions)
-        view["worktrees"] = listed_worktrees(view["roots"])
-        fetch_issues()
+                if x["ref"] in live["pane_of"] and state_for(x, live) == "idle":
+                    settle(live, live["pane_of"][x["ref"]])
+            guess_states(live)
+        live["roots"] = project_roots(sessions)
+        live["worktrees"] = listed_worktrees(live["roots"])
+
+    def publish(live, served=None):
+        with lock:
+            if any(view.get(k) is not v and view.get(k) != v for k, v in live.items()):
+                view.update(live)
+                view["gen"] += 1
+            if served is not None:
+                asks["done"] = served
+                view["gen"] += 1
+
+    def reload(soon=False):
+        """Have the worker reload the list; with soon, again 2.5 s later, as a session just started shows up in Claude's
+        list a moment later. Returns the request's number, which asks["done"] reaches once it's served."""
+        with lock:
+            asks["soon"] = asks["soon"] or soon
+            asks["asked"] += 1
+        wake.set()
+        return asks["asked"]
+
+    def worker():
+        """The background worker: the pane scan several times a second, and a full reload when the panes change, when
+        asked, or every REFRESH seconds; the key loop only reads keys and draws."""
+        due = time.time() + REFRESH
+        while not stop.is_set():
+            wake.wait((0.25 if view.get("spinning") else 1) if tmux_mode else None)
+            wake.clear()
+            try:
+                with lock:
+                    live = {k: view[k] for k in LIVE if k in view}
+                    asked, soon, loaded = asks["asked"], asks["soon"], False
+                changed = tmux_mode and scan(live)
+                if asked > asks["done"] or changed or (tmux_mode and time.time() >= due):
+                    with lock:
+                        asks["soon"] = asks["soon"] and not soon
+                    load(live)
+                    loaded, due = True, time.time() + (2.5 if soon else REFRESH)
+                publish(live, asked if loaded else None)
+                if loaded:
+                    fetch_issues()
+            except Exception:
+                view["msg"] = f"Something went wrong; details in {log_error()}"
 
     def fetch_issues(force=False):
         """Fetch the issues in the background; the list shows the cached ones meanwhile."""
-        if view["fetching"] or (not force and time.time() < view["issues_due"]):
-            return
-        view["fetching"], sessions = True, list(view["all"])
+        with lock:
+            if view["fetching"] or (not force and time.time() < view["issues_due"]):
+                return
+            view["fetching"], sessions = True, list(view["all"])
 
         def work():
             try:
@@ -319,23 +370,26 @@ def tui():
         mine = [s for s in view["all"] if folder and s.get("worktreePath") == folder]
         return folder, next((s for s in mine if s["isLive"]), mine[0] if mine else None)
 
-    def scan():
-        """Read the panes' hook states, noting when each was first seen; True when the panes themselves changed."""
-        sig, states, view["guessed"], prompts, view["beside"] = pane_scan()
-        seen, now = view.setdefault("seen", {}), time.time()
-        for pane, state in states.items():
+    tails = {}
+
+    def scan(live):
+        """Read the panes' hook states into new dicts in live, noting when each was first seen; True when the panes
+        themselves changed."""
+        sig, live["states"], live["guessed"], prompts, live["beside"] = pane_scan()
+        seen, now = dict(live.get("seen", {})), time.time()
+        for pane, state in live["states"].items():
             if seen.get(pane, (None,))[0] != state:
                 seen[pane] = (state, now)
-        changed, view["sig"], view["states"] = sig != view.get("sig"), sig, states
+        changed, live["sig"], live["seen"] = sig != live.get("sig"), sig, seen
         # No hook fires on Esc; the transcript says at once that the turn ended.
-        by_ref, tails = {x["ref"]: x for x in view["all"]}, view.setdefault("tails", {})
-        for ref, pane in view.get("pane_of", {}).items():
+        by_ref = {x["ref"]: x for x in live.get("all", [])}
+        for ref, pane in live.get("pane_of", {}).items():
             if pane in prompts and ref in by_ref:
                 asked, main = prompts[pane]
                 status = answered(by_ref[ref], asked)
                 if status:
-                    settle(pane, "idle" if status == "idle" else main or "working")
-            if states.get(pane) in ("working", "permission", "asking") and ref in by_ref:
+                    settle(live, pane, "idle" if status == "idle" else main or "working")
+            if live["states"].get(pane) in ("working", "permission", "asking") and ref in by_ref:
                 path = by_ref[ref]["paths"][0]
                 try:
                     mtime = os.path.getmtime(path)
@@ -344,17 +398,17 @@ def tui():
                 if mtime > seen[pane][1] and tails.get(pane) != mtime:
                     tails[pane] = mtime
                     if last_turn(path) == "idle":
-                        settle(pane)
+                        settle(live, pane)
         return changed
 
-    def guess_states(sessions):
+    def guess_states(live):
         """Put the state of a Claude started without walle's hooks (typed into a shell) on its pane, so its window
         name shows a mark too; @walle_guess tells the next scan it's the list's guess, not a hook's."""
-        guessed, wanted = view.get("guessed", {}), {}
-        for x in sessions:
-            pane = view["pane_of"].get(x["ref"])
-            if pane and pane not in view["states"]:
-                wanted[pane] = state_for(x)
+        guessed, wanted = live.get("guessed", {}), {}
+        for x in live["all"]:
+            pane = live["pane_of"].get(x["ref"])
+            if pane and pane not in live["states"]:
+                wanted[pane] = state_for(x, live)
         for pane in set(guessed) | set(wanted):
             state = wanted.get(pane)
             if state == guessed.get(pane):
@@ -363,18 +417,19 @@ def tui():
                 tmux("set-option", "-p", "-t", pane, "@walle_state", state, ";", "set-option", "-p", "-t", pane, "@walle_guess", "1")
             else:
                 tmux("set-option", "-p", "-u", "-t", pane, "@walle_state", ";", "set-option", "-p", "-u", "-t", pane, "@walle_guess")
-        view["guessed"] = {p: s for p, s in wanted.items() if s}
+        live["guessed"] = {p: s for p, s in wanted.items() if s}
 
-    def settle(pane, state="idle"):
-        """Replace a state the hooks left behind (with idle, unless told), on the pane too, so the window names follow."""
-        if view["states"].get(pane) not in (None, state):
+    def settle(live, pane, state="idle"):
+        """Replace a state the hooks left behind (with idle, unless told), on the pane too, so the window names follow.
+        Only after a scan, whose dicts in live aren't swapped in yet."""
+        if live["states"].get(pane) not in (None, state):
             tmux("set-option", "-p", "-t", pane, "@walle_state", state, ";", "set-option", "-p", "-t", pane, "@walle_main", state)
-            view["states"][pane], view["seen"][pane] = state, (state, time.time())
+            live["states"][pane], live["seen"][pane] = state, (state, time.time())
 
-    def state_for(s):
-        pane = view.get("pane_of", {}).get(s["ref"])
-        hook, since = view["seen"][pane] if pane in view.get("states", {}) else (None, 0)
-        return session_state(s, hook, since, view.get("checked", 0))
+    def state_for(s, live=view):
+        pane = live.get("pane_of", {}).get(s["ref"])
+        hook, since = live["seen"][pane] if pane in live.get("states", {}) else (None, 0)
+        return session_state(s, hook, since, live.get("checked", 0))
 
     def shown():
         if view["tab"] == "issues":
@@ -387,11 +442,11 @@ def tui():
 
     git_cache, git_busy = {}, set()
 
-    def git_for(cwd):
-        """Git state of cwd from the cache, refreshed in the background (untracked files can take a second)."""
-        import threading
+    def git_for(cwd, every=GIT_REFRESH):
+        """Git state of cwd from the cache, refreshed in the background after every seconds (untracked files can take a
+        second)."""
         state, at = git_cache.get(cwd, (None, 0))
-        if cwd and cwd not in git_busy and time.time() - at > REFRESH:
+        if cwd and cwd not in git_busy and time.time() - at > every:
             git_busy.add(cwd)
 
             def work():
@@ -408,7 +463,7 @@ def tui():
         try:
             return stdscr.get_wch()
         finally:
-            stdscr.timeout(1000 if tmux_mode else -1)
+            stdscr.timeout(POLL)
 
     def fit(text, room, selected):
         """The part of text that fits in room: a cut one ends in "…", a selected one scrolls through once."""
@@ -452,6 +507,10 @@ def tui():
         return [status, where] + ([[("◷ ", C["muted"]), (ago(cur["updated"]), C["muted"])]] if cur.get("updated") else [])
 
     def draw(real, items):
+        with lock:
+            paint(real, items)
+
+    def paint(real, items):
         real.erase()
         stdscr = SafeScreen(real)
         h, w = stdscr.getmaxyx()
@@ -508,6 +567,7 @@ def tui():
                     y += 1
             stdscr.addnstr(bottom - 1, 2, "press any key to go back", w - 3, C["muted"])
             stdscr.refresh()
+            view["redraw_at"] = float("inf")
             return
         # Details of the highlighted session, wrapped to the width: folder, then git state, messages and cost
         def spread(left, right):
@@ -655,7 +715,7 @@ def tui():
                 stdscr.addnstr(y, 3, fit(s["title"], w - 4, selected), w - 4, C["project"])
                 continue
             if s["row"] == "worktree":
-                g, _ = git_for(s["cwd"])
+                g, _ = git_for(s["cwd"], GIT_REFRESH if selected else GIT_RESTING)
                 name = fit(s["title"], w - 8, selected)
                 stdscr.addnstr(y, 5, "⑂ ", 2, C["tag"])
                 stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"] if s["count"] else C["muted"])
@@ -747,7 +807,7 @@ def tui():
         if view["wake"] < float("inf"):
             soon = max(30, int(view["wake"] * 1000) + 1)
             wait = soon if wait < 0 else min(wait, soon)
-        real.timeout(wait)
+        view["redraw_at"] = time.time() + wait / 1000 if wait >= 0 else float("inf")
 
     def run(stdscr):
         curses.curs_set(0)
@@ -757,23 +817,34 @@ def tui():
         palette.update(make_palette(curses, theme))
         view["msg"] = "Loading…"
         draw(stdscr, [])
-        load()
+        live = {}
+        load(live)
+        publish(live)
         view["msg"] = ""
-        # In tmux the list stays open beside the sessions: check the panes every second, reload fully when they change.
-        stdscr.timeout(1000 if tmux_mode else -1)
-        while True:
-            try:
-                step(stdscr)
-                items = view.get("items") or []
-                if items:
-                    view["selref"] = items[min(view["sel"], len(items) - 1)]["ref"]
-            except SystemExit:
-                raise
-            except Exception:
-                # Keep the list alive; the details go to a log file.
-                view["msg"] = f"Something went wrong; details in {log_error()}"
-            if view.get("done"):
-                return None if view["done"][0] == "quit" else view["done"]
+        fetch_issues()
+        stdscr.timeout(POLL)
+        threading.Thread(target=worker, daemon=True).start()
+        try:
+            while True:
+                try:
+                    step(stdscr)
+                    items = view.get("items") or []
+                    if items:
+                        view["selref"] = items[min(view["sel"], len(items) - 1)]["ref"]
+                except SystemExit:
+                    raise
+                except Exception:
+                    # Keep the list alive; the details go to a log file.
+                    view["msg"] = f"Something went wrong; details in {log_error()}"
+                if view.get("done"):
+                    return None if view["done"][0] == "quit" else view["done"]
+        finally:
+            stop.set()
+            wake.set()
+
+    def select_after(ticket, ref=None, msg=None):
+        """Once the reload asked for as ticket is in, select ref if it's there, and show msg."""
+        view["want"] = (ticket, ref, msg)
 
     def check_popup():
         """Pick up what the new-worktree popup did once it wrote it down, or why it couldn't open."""
@@ -794,8 +865,7 @@ def tui():
         if text:
             done = json.loads(text)
             view["msg"] = done["msg"]
-            load()
-            view["selref"], view["due"] = done["selref"], time.time() + 2.5
+            select_after(reload(soon=True), done["selref"])
         elif proc.returncode:
             view["msg"] = "The worktree popup couldn't open: " + proc.stderr.read().strip()[:150]
 
@@ -818,16 +888,14 @@ def tui():
             return
         view["msg"] = (tmux_open(None, new=True, cwd=made["cwd"], label=made["label"], prompt=made["prompt"])
                        or " ".join([f"Started “{made['label']}”."] + made["notes"]))
-        load()
-        view["selref"], view["due"] = f"worktree:{made['cwd']}", time.time() + 2.5
+        select_after(reload(soon=True), f"worktree:{made['cwd']}")
 
     def start_claude_in(cwd, label, prompt):
         if not tmux_mode:
             view["done"] = ("start", {"cwd": cwd, "label": label, "prompt": prompt})
             return
         view["msg"] = tmux_open(None, new=True, cwd=cwd, label=label, prompt=prompt) or f"Started “{label}”."
-        load()
-        view["due"] = time.time() + 2.5
+        reload(soon=True)
 
     def start_issue(stdscr, issue, here=False):
         """⏎ on an issue: its worktree, else the form filled in from it; n: Claude in its repo. A Linear team's repo
@@ -848,7 +916,7 @@ def tui():
                 view["done"] = ("resume", sess)
                 return
             view["msg"] = tmux_open(sess) or ""
-            load()
+            reload()
         elif folder:
             start_claude_in(folder, label, None)
         else:
@@ -911,29 +979,38 @@ def tui():
     def step(stdscr):
         if True:
             check_popup()
-            items = shown()
-            view["items"] = items
-            refs = [x["ref"] for x in items]
-            if view.get("selref") in refs:
-                view["sel"] = refs.index(view["selref"])
-            view["sel"] = min(view["sel"], max(0, len(items) - 1))
-            draw(stdscr, items)
-            try:
-                ch = stdscr.get_wch()
-            except KeyboardInterrupt:
-                if tmux_mode:
+            with lock:
+                items = shown()
+                view["items"] = items
+                refs = [x["ref"] for x in items]
+                ticket, ref, msg = view.get("want") or (None, None, None)
+                if ref in refs:
+                    view["selref"], view["want"] = ref, (ticket, None, msg)
+                if ticket and asks["done"] >= ticket:
+                    view.pop("want")
+                    view["msg"] = msg or view["msg"]
+                if view.get("selref") in refs:
+                    view["sel"] = refs.index(view["selref"])
+                view["sel"] = min(view["sel"], max(0, len(items) - 1))
+                draw(stdscr, items)
+                drawn = view["gen"]
+            while True:
+                left = view["redraw_at"] - time.time()
+                stdscr.timeout(max(1, min(POLL, int(left * 1000))) if left < float("inf") else POLL)
+                try:
+                    ch = stdscr.get_wch()
+                    break
+                except KeyboardInterrupt:
+                    if tmux_mode:
+                        return
+                    view["done"] = ("quit", None)
                     return
-                view["done"] = ("quit", None)
-                return
-            except curses.error:
-                # The scrolling name redraws faster than the panes need checking.
-                if tmux_mode and time.time() - view.get("scanned", 0) >= 0.2:
-                    view["scanned"] = time.time()
-                    if scan() or time.time() >= view.get("due", 0):
-                        load()
-                if tmux_mode and view["msg"] and time.time() - view.get("msg_at", 0) >= MESSAGE_FOR:
-                    view["msg"] = ""
-                return
+                except curses.error:
+                    if tmux_mode and view["msg"] and time.time() - view.get("msg_at", 0) >= MESSAGE_FOR:
+                        view["msg"] = ""
+                        return
+                    if view["gen"] != drawn or time.time() >= view["redraw_at"]:
+                        return
             view["msg"] = ""
             h, _ = stdscr.getmaxyx()
             cur = items[view["sel"]] if items else None
@@ -995,9 +1072,7 @@ def tui():
                     return
                 where = cur["title"] if cur["row"] == "worktree" else cur["project"]
                 view["msg"] = tmux_open(cur, new=new) or ("Started a new session in " + where if new else "")
-                load()
-                if new or not cur["isLive"]:
-                    view["due"] = time.time() + 2.5  # a fresh session shows up in Claude's list a moment later
+                reload(soon=new or not cur["isLive"])
             elif ch == "t" and cur:
                 root = cur.get("root") or repo_root(cur.get("cwd"))
                 if not root:
@@ -1018,8 +1093,7 @@ def tui():
                 draw(stdscr, items)
                 if wait_key(stdscr) in ("y", "Y"):
                     view["msg"] = close_session(cur)
-                    time.sleep(0.5)
-                    load()
+                    reload(soon=True)
                 else:
                     view["msg"] = "Left running."
             elif ch == "s":
@@ -1028,7 +1102,7 @@ def tui():
                     view["msg"] = "Opened a Terminal window there."
                     return
                 view["msg"] = tmux_open(cur, shell=True) or "Shell on the right: cd anywhere, then run claude."
-                load()
+                reload()
             elif ch == "w" and cur and cur["row"] == "session":
                 try:
                     cmd_resume(cur, quiet=True)
@@ -1063,7 +1137,7 @@ def tui():
                     view["msg"] = do_cleanup(plan)
                 except WalleError as e:
                     view["msg"] = str(e)
-                load()
+                reload()
             elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur:
                 if cur["row"] == "project" and not view["marked"]:
                     view["msg"] = "A project stays; ⌫ on a worktree or a session removes that."
@@ -1081,7 +1155,7 @@ def tui():
                 if wait_key(stdscr) in ("y", "Y"):
                     done, errors = move_to_trash(todo)
                     view["marked"] -= {s["ref"] for s in todo}
-                    load()
+                    reload()
                     view["msg"] = f"Moved {done} session(s) to the Trash." + (f" {errors[0]}" if errors else "")
                 else:
                     view["msg"] = "Nothing trashed."
@@ -1089,9 +1163,7 @@ def tui():
                 view["typing"] = view["query"]
             elif ch == "r":
                 view["msg"] = "Loading…"
-                draw(stdscr, items)
-                load()
-                view["msg"] = "Refreshed."
+                select_after(reload(), msg="Refreshed.")
             elif ch == curses.KEY_RESIZE:
                 pass
 
