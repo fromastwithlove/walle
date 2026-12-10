@@ -19,7 +19,7 @@ from .issues import (
     rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
 from .theme import DATA, detect
-from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, repo_root, ticket_prompt
+from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, merged, repo_root, ticket_prompt
 from .workspace import (
     close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names, tmux,
     tmux_open, tmux_panes
@@ -78,6 +78,8 @@ HELP = [
     ("↑ ↓", "git: commits to push, to pull"),
     ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
     ("✖", "conflicts; none of these: no local changes"),
+    ("merged", "its remote branch is deleted and its work is in the default branch: ⌫ removes the worktree"),
+    ("gone", "its remote branch is deleted, but its work isn't in the default branch"),
     ("42k ctx", "context: yellow from halfway to Claude's auto-compact, orange from three quarters"),
     ("↻", "times Claude compacted the context, in yellow: it has lost detail"),
     ("", ""),
@@ -451,7 +453,10 @@ def tui():
 
             def work():
                 try:
-                    git_cache[cwd] = (git_state(cwd), time.time())
+                    g = git_state(cwd)
+                    if g and g["gone"]:
+                        g["merged"] = merged(cwd, g["branch"])
+                    git_cache[cwd] = (g, time.time())
                 finally:
                     git_busy.discard(cwd)
             threading.Thread(target=work, daemon=True).start()
@@ -460,6 +465,8 @@ def tui():
     def wait_key(stdscr):
         """Read one key with no timeout, for questions."""
         stdscr.timeout(-1)
+        # Keys pressed while the list was busy, like a second ⌫ during a slow check, mustn't answer the question.
+        curses.flushinp()
         try:
             return stdscr.get_wch()
         finally:
@@ -620,7 +627,7 @@ def tui():
             elif checking:
                 branch = [("checking git…", C["muted"], False)]
             if g and g["gone"]:
-                branch.append(("  gone upstream", C["tag"], False))
+                branch.append(("  merged", C["success"], False) if g.get("merged") else ("  gone upstream", C["tag"], False))
             if branch:
                 branch = [("⎇ ", C["muted"], LABEL)] + branch
             lead, extra = [], []
@@ -725,7 +732,7 @@ def tui():
                     if dirty:
                         badges.append((f"  ✎{dirty}", C["dirty"]))
                     if g["gone"]:
-                        badges.append(("  gone", C["tag"]))
+                        badges.append(("  merged", C["success"]) if g.get("merged") else ("  gone", C["tag"]))
                 if g and g["branch"] and g["branch"] != name:
                     badges.append(("  " + g["branch"], C["muted"]))
                 for text, attr in badges:

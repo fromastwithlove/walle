@@ -310,9 +310,28 @@ def create_worktree(root, text, kind=None, branch=None):
     return folder, label, notes
 
 
+def default_branch(root):
+    """origin's default branch, like 'origin/main', or '' when origin/HEAD isn't set."""
+    return git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+
+
+def squashed_into(root, branch, default):
+    """Whether merging branch into default would change nothing: its changes came in squashed or rebased."""
+    r = git(root, "merge-tree", "--write-tree", default, branch)
+    tree = git(root, "rev-parse", f"{default}^{{tree}}").stdout.strip()
+    return r.returncode == 0 and r.stdout.split("\n", 1)[0] == tree
+
+
+def merged(root, branch):
+    """Whether branch's work is in origin's default branch: merged, squashed or rebased."""
+    default = default_branch(root)
+    return bool(default) and (git(root, "merge-base", "--is-ancestor", branch, default).returncode == 0
+                              or squashed_into(root, branch, default))
+
+
 def branch_fate(root, branch):
     """(delete, why) for `branch`: delete only when its work is on a remote, e.g. (True, "merged into origin/develop")."""
-    default = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+    default = default_branch(root)
     if default and git(root, "merge-base", "--is-ancestor", branch, default).returncode == 0:
         return True, f"merged into {default}"
     track = git(root, "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}").stdout.strip()
@@ -322,12 +341,8 @@ def branch_fate(root, branch):
     only_here = git(root, "rev-list", "--count", branch, "--not", "--remotes").stdout.strip()
     if only_here == "0":
         return True, "gone upstream, its commits are on a remote branch"
-    if default:
-        # Squash and rebase merges copy the commits; merging adds nothing once their changes are in.
-        r = git(root, "merge-tree", "--write-tree", default, branch)
-        tree = git(root, "rev-parse", f"{default}^{{tree}}").stdout.strip()
-        if r.returncode == 0 and r.stdout.split("\n", 1)[0] == tree:
-            return True, f"squashed or rebased into {default}"
+    if default and squashed_into(root, branch, default):
+        return True, f"squashed or rebased into {default}"
     return False, f"gone upstream, {only_here} commit(s) on no remote"
 
 

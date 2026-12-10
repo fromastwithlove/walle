@@ -62,6 +62,14 @@ Claude Code.
 Projects are headings in the list, their worktrees
 .Pq Sq ⑂
 sit below them, grey when they have no sessions, and sessions below those.
+A worktree whose remote branch was deleted shows
+.Sq merged
+in green when its work is in the default branch of
+.Sq origin
+(merged, squashed or rebased), and ⌫ then removes it with its branch;
+otherwise it shows
+.Sq gone ,
+and its branch may hold the only copy of its commits.
 A running session shows what Claude is doing, and the tmux window names show
 the same marks:
 .Pp

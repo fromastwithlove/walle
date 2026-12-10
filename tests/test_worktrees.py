@@ -319,3 +319,37 @@ def test_clean_keeps_a_squashed_branch_with_a_commit_made_after(repo):
     plan = cleanup_plan(wt, [])
     assert not plan["delete_branch"]
     assert plan["summary"].endswith("branch kept (gone upstream, 2 commit(s) on no remote)?")
+
+
+def test_a_branch_merged_into_the_default_branch_counts_as_merged_once_gone(repo):
+    wt = pushed_worktree(repo, "ABC-13")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge", "feature/ABC-13")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-13")
+    git(repo, "fetch", "-q", "--prune", "origin")
+    assert worktrees.git_state(wt)["gone"]
+    assert worktrees.merged(wt, "feature/ABC-13")
+
+
+def test_a_squashed_branch_counts_as_merged(repo):
+    wt = pushed_worktree(repo, "ABC-14")
+    commit(repo, "other.txt")
+    git(repo, "merge", "-q", "--squash", "feature/ABC-14")
+    git(repo, "commit", "-qm", "squash")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-14")
+    assert worktrees.merged(wt, "feature/ABC-14")
+
+
+def test_a_branch_deleted_upstream_without_a_merge_is_not_merged(repo):
+    wt = pushed_worktree(repo, "ABC-15")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-15")
+    git(repo, "fetch", "-q", "--prune", "origin")
+    assert worktrees.git_state(wt)["gone"]
+    assert not worktrees.merged(wt, "feature/ABC-15")
+
+
+def test_nothing_counts_as_merged_without_origin_head(repo):
+    wt = pushed_worktree(repo, "ABC-16")
+    git(repo, "remote", "set-head", "origin", "--delete")
+    assert not worktrees.merged(wt, "feature/ABC-16")
