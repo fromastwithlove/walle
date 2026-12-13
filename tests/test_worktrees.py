@@ -5,7 +5,7 @@ import pytest
 
 from conftest import commit, git
 from walle import worktrees
-from walle.common import WalleError
+from walle.common import WalleError, size
 from walle.worktrees import (
     branch_types, clean_branch, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec, session_label,
     ticket_prompt, title_case
@@ -252,7 +252,9 @@ def test_clean_deletes_a_merged_branch_with_caches_and_sessions(repo, monkeypatc
     monkeypatch.setattr(worktrees, "move_to_trash", lambda todo: (trashed.extend(todo) or len(todo), []))
     other = session(repo)
     plan = cleanup_plan(wt, [session(wt), other])
-    assert plan["summary"] == "Remove ABC-6: folder, DerivedData 0B (2), 1 session(s) to the Trash, branch deleted (merged into origin/main)?"
+    # du counts an empty folder as 0 on APFS but a block on Linux.
+    caches = size(worktrees.du([cache, old]))
+    assert plan["summary"] == f"Remove ABC-6: folder, DerivedData {caches} (2), 1 session(s) to the Trash, branch deleted (merged into origin/main)?"
     assert do_cleanup(plan) == "Removed ABC-6, its DerivedData, 1 session(s) to the Trash, branch feature/ABC-6 deleted."
     assert not os.path.exists(wt) and not cache.exists() and not old.exists()
     assert [s["cwd"] for s in trashed] == [wt]
