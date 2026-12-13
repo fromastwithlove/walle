@@ -39,6 +39,7 @@ walle is for anyone who runs Claude Code, so a feature must work on setups unlik
   - `data/walle.1` (mdoc, shown by `walle help`) is the full reference: every command, key, setting and behaviour. `mandoc -T lint` checks it; `tests/test_manual.py` fails when a `WALLE_*` variable is missing.
   - `README.md` stays short: what walle is, install, the main commands and keys, then a pointer to `walle help`. Details belong in the manual, not here.
   - A new key also goes into `HELP` in `tui.py` (the `?` screen), a new command into `cli.py`'s docstring.
+- A choice that shapes walle gets a short record in `docs/decisions/` (format in its README), added with the change.
 - Plans are GitHub issues, with no roadmap file (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
   - The title is a plain sentence about the outcome, with no prefix: walle builds the worktree name from it.
   - What to pick up next is the milestone: the next release's, named after its version (`0.2`), first, then `Later`. A new issue goes into one of them; `upstream` issues stay without.

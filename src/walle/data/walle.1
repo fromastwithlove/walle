@@ -82,6 +82,20 @@ needs your OK or an answer
 waiting for you
 .El
 .Pp
+The time beside the mark is how long a
+.Sq \&!
+or
+.Sq ●
+session has had that mark, from when the list saw it change; when the list
+starts, it can't know that yet, so until the next change it shows how long ago
+Claude last wrote to the transcript, as it does for
+.Sq ✻
+and for sessions that aren't running.
+A permission prompt from a Claude that walle started counts from when it asked,
+even across a restart of the list.
+.Ql walle list
+always shows the transcript's time.
+.Pp
 A shell's window shows
 .Sq $
 and the folder it's in, like

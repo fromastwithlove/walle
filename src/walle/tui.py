@@ -11,8 +11,8 @@ from pathlib import Path
 
 from .common import HOME, WalleError, age, size
 from .sessions import (
-    SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, move_to_trash,
-    project_roots, session_state, tree
+    SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
+    note_marks, project_roots, session_state, shown_since, tree
 )
 from .issues import (
     REFRESH as ISSUES_REFRESH, branch_type, known_repos, load_cache, refresh as refresh_issues, remember_team,
@@ -34,7 +34,7 @@ REFRESH = 10
 GIT_REFRESH, GIT_RESTING = 5, 30
 POLL = 100  # ms between looks at what the worker swapped in, while no key comes
 # What the worker reads into the list's data; nothing else changes them.
-LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside")
+LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside", "asked", "entered")
 MESSAGE_FOR = 10  # s a message stays in tmux, where keys often go to Claude rather than the list
 MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
 
@@ -74,6 +74,7 @@ HELP = [
     ("✻", "working"),
     ("!", "needs your OK or an answer"),
     ("●", "running, waiting for you"),
+    ("● 5m", "how long ! or ● has waited; else since Claude last wrote"),
     ("", ""),
     ("↑ ↓", "git: commits to push, to pull"),
     ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
@@ -328,6 +329,7 @@ def tui():
                         asks["soon"] = asks["soon"] and not soon
                     load(live)
                     loaded, due = True, time.time() + (2.5 if soon else REFRESH)
+                note(live)
                 publish(live, asked if loaded else None)
                 if loaded:
                     fetch_issues()
@@ -378,6 +380,7 @@ def tui():
         """Read the panes' hook states into new dicts in live, noting when each was first seen; True when the panes
         themselves changed."""
         sig, live["states"], live["guessed"], prompts, live["beside"] = pane_scan()
+        live["asked"] = {pane: int(asked) for pane, (asked, _) in prompts.items()}
         seen, now = dict(live.get("seen", {})), time.time()
         for pane, state in live["states"].items():
             if seen.get(pane, (None,))[0] != state:
@@ -427,6 +430,13 @@ def tui():
         if live["states"].get(pane) not in (None, state):
             tmux("set-option", "-p", "-t", pane, "@walle_state", state, ";", "set-option", "-p", "-t", pane, "@walle_main", state)
             live["states"][pane], live["seen"][pane] = state, (state, time.time())
+
+    def note(live):
+        """When each running session got its mark, for the time on its row."""
+        marks = {x["ref"]: mark_of(state_for(x, live), True) for x in live.get("all", []) if x["isLive"]}
+        prompts = live.get("asked", {})
+        asked = {ref: prompts[pane] for ref, pane in live.get("pane_of", {}).items() if pane in prompts}
+        live["entered"] = note_marks(live.get("entered", {}), marks, time.time(), asked)
 
     def state_for(s, live=view):
         pane = live.get("pane_of", {}).get(s["ref"])
@@ -750,7 +760,8 @@ def tui():
                 stdscr.addnstr(y, 3, "!", 1, C["badge"])
             else:
                 stdscr.addnstr(y, 3, "●" if s["isLive"] else " ", 1, C["muted"])
-            stdscr.addnstr(y, 5 + pad, f"{age(s['lastActivity']):>4}", 4, C["muted"])
+            since = shown_since(s, mark_of(state, s["isLive"]), view.get("entered", {}))
+            stdscr.addnstr(y, 5 + pad, f"{age(since):>4}", 4, C["muted"])
             x = 11 + pad
             if w >= 90:
                 cost = f"${s['costUSD']:.2f}" if s.get("costUSD") else ""

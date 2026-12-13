@@ -22,6 +22,7 @@ TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
 # What a running session is doing, for its mark in the list and in the tmux window names.
 STATES = {"working": "working", "permission": "needs your OK", "asking": "asks you", "idle": "waiting for you"}
 SPINNER = "·✢✳✶✻✽✻✶✳✢"  # Claude's own, there and back
+MARKS = {"working": "✻", "permission": "!", "asking": "!"}
 
 
 # ---------- Claude ----------
@@ -269,6 +270,32 @@ def session_state(s, hook=None, since=0, checked=0):
     return {"working": "working", "tool": "working", "idle": "idle"}.get(turn)
 
 
+def mark_of(state, live):
+    """A session's mark in the list: ✻, !, ● for running and waiting for you, else a space."""
+    return MARKS.get(state, "●" if live else " ")
+
+
+def note_marks(entered, marks, now, asked=None):
+    """ref -> (mark, since) for the running sessions in marks: since is when the list saw the mark change (epoch
+    seconds), or None for a mark that was already showing when the list first saw the session, unless asked
+    (ref -> epoch seconds of a permission prompt) tells when its ! began."""
+    out = {}
+    for ref, mark in marks.items():
+        old = entered.get(ref)
+        if old and old[0] == mark:
+            out[ref] = old
+        else:
+            out[ref] = (mark, now if old else (asked or {}).get(ref) if mark == "!" else None)
+    return out
+
+
+def shown_since(s, mark, entered):
+    """When a row's time counts from (epoch ms): for ! and ● the moment the session got that mark, where the list saw
+    it; else, and until then, Claude's last write to the transcript."""
+    seen, since = entered.get(s["ref"], (None, None))
+    return since * 1000 if mark in ("!", "●") and seen == mark and since else s["lastActivity"]
+
+
 # ---------- commands ----------
 
 def all_sessions(project=None):
@@ -422,7 +449,7 @@ def table(sessions, empty_worktrees=True):
         elif r["row"] == "worktree":
             print(f"    ⑂ {r['title']}" + ("" if r["count"] else "  (no sessions)"))
         else:
-            mark = {"working": "✻", "permission": "!", "asking": "!"}.get(session_state(r), "●" if r["isLive"] else " ")
+            mark = mark_of(session_state(r), r["isLive"])
             cost = f" ${r['costUSD']:.2f}" if r.get("costUSD") else ""
             pad = "  " * r["depth"]
             print(f"  {pad}{mark} {age(r['lastActivity']):>4} {size(r['sizeBytes']):>5}{cost}  {r['title'][:70]}")
