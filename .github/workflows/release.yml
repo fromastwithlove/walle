@@ -1,6 +1,7 @@
 name: Release
 
-# Run by hand from the Actions tab: tests, then the next version is committed, tagged and released.
+# Run by hand from the Actions tab: the next version is committed to main, tested on macOS, then tagged and released.
+# The tag goes on the tested commit, so pushes to main while the tests wait for a runner don't matter.
 on:
   workflow_dispatch:
     inputs:
@@ -17,45 +18,74 @@ on:
 concurrency: release
 
 jobs:
-  tests:
+  bump:
     if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/tests.yml
-    with:
-      runner: macos-latest
-
-  release:
-    needs: tests
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      sha: ${{ steps.bump.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # Every tag and commit, for the last release and the notes since it.
+          # main as it is now, not when the run was started; every tag, for the last release.
+          ref: main
           fetch-depth: 0
-      - name: Bump, commit and tag
+      - name: Commit the version to main
         id: bump
         env:
           BUMP: ${{ inputs.bump }}
-          RELEASE_NOTES: ${{ inputs.notes }}
           GH_TOKEN: ${{ github.token }}
-        # The tag is assigned before it's echoed: a failure inside $(…) in an echo wouldn't fail the step.
+        # Each value is assigned before it's echoed: a failure inside $(…) in an echo wouldn't fail the step.
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898213+github-actions[bot]@users.noreply.github.com"
           last=$(python3 .github/release.py last)
           if [ -n "$last" ] && ! gh release view "$last" > /dev/null 2>&1; then
             # A run whose release step failed left this tag without a release: finish it instead of bumping again.
-            tag=$(python3 .github/release.py notes "$last" "$RUNNER_TEMP/notes.md")
+            version=${last#v}
+            sha=$(git rev-list -n 1 "$last")
           else
-            tag=$(python3 .github/release.py bump "$BUMP" "$RUNNER_TEMP/notes.md")
+            version=$(python3 .github/release.py bump "$BUMP")
+            git push origin HEAD:main
+            sha=$(git rev-parse HEAD)
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Push
-        # Atomic, so a main that moved since the checkout fails the release instead of leaving a lone tag.
-        run: git push --atomic origin HEAD:main "${{ steps.bump.outputs.tag }}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: bump
+    uses: ./.github/workflows/tests.yml
+    with:
+      runner: macos-latest
+      ref: ${{ needs.bump.outputs.sha }}
+
+  release:
+    needs: [bump, tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+          fetch-depth: 0
+      - name: Tag the tested commit
+        env:
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898213+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+            python3 .github/release.py notes "v$VERSION" "$RUNNER_TEMP/notes.md"
+          else
+            python3 .github/release.py tag "$VERSION" "$RUNNER_TEMP/notes.md"
+            git push origin "v$VERSION"
+          fi
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.bump.outputs.tag }}
-        run: gh release create "$TAG" --title "walle ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+        run: gh release create "v$VERSION" --title "walle $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

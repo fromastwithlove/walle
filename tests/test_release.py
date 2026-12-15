@@ -29,8 +29,12 @@ def run(root, *args, notes=""):
 
 
 def release(root, part, notes=""):
+    """bump, then tag what it printed, as release.yml does once the tests pass; the tag run and the notes."""
+    bumped = run(root, "bump", part)
+    if bumped.returncode:
+        return bumped, ""
     out = root.parent / "notes.md"
-    r = run(root, "bump", part, str(out), notes=notes)
+    r = run(root, "tag", bumped.stdout.strip(), str(out), notes=notes)
     return r, out.read_text() if out.exists() else ""
 
 
@@ -43,15 +47,24 @@ def test_first_release_tags_the_version_as_it_is(project):
 
 
 @pytest.mark.parametrize("part, expected", [("patch", "0.1.1"), ("minor", "0.2.0"), ("major", "1.0.0")])
-def test_release_bumps_commits_and_tags(project, part, expected):
+def test_bump_commits_the_version_without_a_tag(project, part, expected):
     release(project, "patch")
     commit(project, "a.txt")
-    r, _ = release(project, part)
-    assert r.stdout.strip() == f"v{expected}"
+    r = run(project, "bump", part)
+    assert r.stdout.strip() == expected
     assert f'version = "{expected}"' in (project / "pyproject.toml").read_text()
     assert f'__version__ = "{expected}"' in (project / "src" / "walle" / "__init__.py").read_text()
     assert git(project, "log", "--format=%s", "-1") == f"Release {expected}"
-    assert git(project, "describe", "--tags") == f"v{expected}"
+    assert git(project, "tag", "--list") == "v0.1.0"
+
+
+def test_tag_tags_the_version_commit(project):
+    release(project, "patch")
+    commit(project, "a.txt")
+    r, _ = release(project, "minor")
+    assert r.stdout.strip() == "v0.2.0"
+    assert git(project, "describe", "--tags") == "v0.2.0"
+    assert git(project, "log", "--format=%s", "-1", "v0.2.0") == "Release 0.2.0"
 
 
 def test_release_notes_list_the_commits_since_the_last_release(project):
@@ -62,6 +75,31 @@ def test_release_notes_list_the_commits_since_the_last_release(project):
     assert notes.startswith("Breaks: the x key is now y.\n\n")
     assert "- Add a key (Closes #3)\n" in notes
     assert "- add a.txt\n" in notes
+    assert "Release" not in notes
+
+
+def test_a_version_commit_left_untagged_is_released_as_it_is_with_the_fixes_since(project):
+    release(project, "patch")
+    git(project, "commit", "-q", "--allow-empty", "-m", "[AI] Add a key")
+    assert run(project, "bump", "patch").stdout.strip() == "0.1.1"
+    # Its tests failed, so no tag; a fix follows, then the release is run again with another part.
+    git(project, "commit", "-q", "--allow-empty", "-m", "[AI] Fix the key")
+    r, notes = release(project, "minor")
+    assert r.stdout.strip() == "v0.1.1"
+    assert git(project, "describe", "--tags") == "v0.1.1"
+    assert git(project, "log", "--format=%s", "-1") == "[AI] Fix the key"
+    assert "- Add a key\n" in notes and "- Fix the key\n" in notes
+
+
+def test_a_version_commit_left_untagged_is_found_after_a_fix_to_the_version_files(project):
+    release(project, "patch")
+    run(project, "bump", "minor")
+    path = project / "pyproject.toml"
+    path.write_text(path.read_text() + 'requires-python = ">=3.9"\n')
+    git(project, "commit", "-qam", "[AI] Fix the package")
+    r, _ = release(project, "patch")
+    assert r.stdout.strip() == "v0.2.0"
+    assert git(project, "log", "--format=%s", "-1", "v0.2.0") == "[AI] Fix the package"
 
 
 def test_release_fails_when_a_version_was_changed_by_hand(project):
@@ -72,6 +110,25 @@ def test_release_fails_when_a_version_was_changed_by_hand(project):
     r, _ = release(project, "patch")
     assert r.returncode != 0
     assert "pyproject.toml says 0.3.0" in r.stderr
+    assert git(project, "tag", "--list") == "v0.1.0"
+
+
+def test_release_fails_when_both_versions_were_raised_by_hand(project):
+    release(project, "patch")
+    for name in ("pyproject.toml", "src/walle/__init__.py"):
+        path = project / name
+        path.write_text(path.read_text().replace("0.1.0", "0.3.0"))
+    git(project, "commit", "-qam", "edit")
+    r, _ = release(project, "patch")
+    assert r.returncode != 0
+    assert "says 0.3.0" in r.stderr
+    assert git(project, "tag", "--list") == "v0.1.0"
+
+
+def test_tag_refuses_a_version_the_files_dont_say(project):
+    release(project, "patch")
+    r = run(project, "tag", "0.2.0", str(project.parent / "notes.md"))
+    assert r.returncode != 0
     assert git(project, "tag", "--list") == "v0.1.0"
 
 

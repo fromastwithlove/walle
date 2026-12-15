@@ -1,14 +1,18 @@
-"""Prepare a release in the current clone, for release.yml, which pushes it and creates the GitHub release.
+"""Prepare a release in the current clone, for release.yml, which pushes it, tests it and creates the GitHub release.
 
-  python3 .github/release.py bump patch|minor|major NOTES_FILE
-      bump the last vX.Y.Z tag, write the version into pyproject.toml and src/walle/__init__.py, commit and tag it;
-      the first release tags pyproject.toml's version as it is
+  python3 .github/release.py bump patch|minor|major
+      bump the last vX.Y.Z tag, write the version into pyproject.toml and src/walle/__init__.py and commit it, without
+      a tag; the first release takes pyproject.toml's version as it is, and a version commit an earlier run left
+      untagged is released as it is
+  python3 .github/release.py tag VERSION NOTES_FILE
+      tag HEAD, which has to say VERSION, once its tests passed
   python3 .github/release.py notes TAG NOTES_FILE
       only the notes, for a tag a failed run left without its GitHub release
   python3 .github/release.py last
       the last vX.Y.Z tag, if there is one
 
-The notes: $RELEASE_NOTES, then the commit subjects since the release before. bump and notes print the tag."""
+The notes: $RELEASE_NOTES, then the commit subjects since the release before. bump prints the version, tag and notes
+the tag."""
 
 import os
 import re
@@ -70,33 +74,51 @@ def notes_only(tag, notes_file):
     print(tag)
 
 
-def bump(part, notes_file):
+def number(version):
+    m = RELEASE.match(f"v{version}")
+    return tuple(int(n) for n in m.groups()) if m else None
+
+
+def bump(part):
     found = versions()
     last = (releases() or [None])[-1]
-    if last:
-        wrong = {name: v for name, v in found.items() if v != last[1:]}
-        if wrong:
-            sys.exit(f"the last release is {last}, but {', '.join(f'{n} says {v}' for n, v in wrong.items())}")
+    if not last:
+        if len(set(found.values())) != 1:
+            sys.exit(f"the versions disagree: {found}")
+        return print(found["pyproject.toml"])
+    wrong = {name: v for name, v in found.items() if v != last[1:]}
+    if not wrong:
         version = bumped(last, part)
         for name, pattern in FILES.items():
             path = Path(name)
             path.write_text(pattern.sub(rf"\g<1>{version}\g<3>", path.read_text(), count=1))
-    else:
-        if len(set(found.values())) != 1:
-            sys.exit(f"the versions disagree: {found}")
-        version = found["pyproject.toml"]
-    tag = f"v{version}"
-    Path(notes_file).write_text(notes(last, tag))
-    if last:
         git("commit", "--quiet", "-m", f"Release {version}", *FILES)
-    git("tag", "-a", tag, "-m", f"walle {version}")
-    print(tag)
+        return print(version)
+    version = found["pyproject.toml"]
+    # An earlier run's version commit whose tests failed: release it with the fixes since, rather than skip a version.
+    left = (len(set(found.values())) == 1 and number(version) and number(version) > number(last[1:])
+            and f"Release {version}" in git("log", "--format=%s", f"{last}..HEAD").splitlines())
+    if not left:
+        sys.exit(f"the last release is {last}, but {', '.join(f'{n} says {v}' for n, v in wrong.items())}")
+    print(version)
+
+
+def tag(version, notes_file):
+    found = versions()
+    if set(found.values()) != {version}:
+        sys.exit(f"HEAD isn't {version}: {', '.join(f'{n} says {v}' for n, v in found.items())}")
+    name = f"v{version}"
+    Path(notes_file).write_text(notes((releases() or [None])[-1], name))
+    git("tag", "-a", name, "-m", f"walle {version}")
+    print(name)
 
 
 def main():
     args = sys.argv[1:]
-    if args[:1] == ["bump"] and len(args) == 3 and args[1] in ("patch", "minor", "major"):
-        return bump(*args[1:])
+    if args[:1] == ["bump"] and len(args) == 2 and args[1] in ("patch", "minor", "major"):
+        return bump(args[1])
+    if args[:1] == ["tag"] and len(args) == 3:
+        return tag(*args[1:])
     if args[:1] == ["notes"] and len(args) == 3:
         return notes_only(*args[1:])
     if args == ["last"]:

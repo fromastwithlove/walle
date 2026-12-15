@@ -10,6 +10,10 @@ on:
       runner:
         type: string
         default: ubuntu-latest
+      # The commit to test; the one the run was started on when empty.
+      ref:
+        type: string
+        default: ""
 
 # A newer push replaces a run still waiting for a runner; a release's run is never cancelled.
 concurrency:
@@ -26,6 +30,8 @@ jobs:
         python: ["3.9", "3.15"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       # macOS has mandoc, Ubuntu doesn't: without it the manual's lint test is skipped.
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mandoc
