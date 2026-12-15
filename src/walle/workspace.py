@@ -53,12 +53,18 @@ def tool_hook(state, matcher=None):
     return pane_hook(f"""case "$(cat)" in *'"agent_id":'*) {restore};; *) {set_state(state)};; esac""", matcher)
 
 
+# /clear and /resume start another conversation in the same Claude, so a pane tagged with the old one follows it.
+# An untagged pane stays so: one with a shell under Claude would keep the tag after Claude exits.
+RETAG = (r'''sid=$(tr -d '\n' | sed -n 's/.*"session_id" *: *"\([A-Za-z0-9_-]*\)".*/\1/p'); '''
+         f'[ -n "$sid" ] && [ -n "$(tmux show -pv {PANE} @agent_session 2>/dev/null)" ] && tmux set -p {PANE} @agent_session "claude:$sid"')
+
+
 # Passed with `claude --settings`, so the user's own settings stay untouched. Hooks matching the same event run in
 # parallel, so matchers never overlap; they're synchronous so the states land in the order they happen.
 WALLE_HOOKS = {"hooks": {
     # /clear leaves the old conversation in tmux's history; drop it with the conversation.
     # A Claude with hooks takes the pane over from the list's guess (see guess_states in the list).
-    "SessionStart": [pane_hook(set_state("idle") + f" \\; set -pu {PANE} @walle_guess"),
+    "SessionStart": [pane_hook(set_state("idle") + f" \\; set -pu {PANE} @walle_guess; {RETAG}"),
                      pane_hook(f"tmux clear-history {PANE}", "clear")],
     "UserPromptSubmit": [state_hook("working")],
     "PreToolUse": [tool_hook("working", f"^(?!({QUESTION_TOOLS})$)"), tool_hook("asking", f"^({QUESTION_TOOLS})$")],

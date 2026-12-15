@@ -217,6 +217,35 @@ def test_permission_hook_notes_when_it_asked_and_leaves_the_main_state(tmp_path)
     assert words[words.index("@walle_asked") + 1].isdigit() and "@walle_main" not in words
 
 
+def run_session_start(tmp_path, hook_input, tag):
+    """Run every SessionStart hook on pane %9 tagged with tag, against a fake tmux; returns the tmux commands."""
+    fake, said = tmp_path / "tmux", tmp_path / "said"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {said}\ncase "$1" in show) echo "$TAG";; esac\n')
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMUX_PANE": "%9", "TAG": tag}
+    for entry in workspace.WALLE_HOOKS["hooks"]["SessionStart"]:
+        subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], env=env, check=True, input=hook_input, text=True)
+    return said.read_text().splitlines()
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+@pytest.mark.parametrize("source", ["clear", "resume"])
+def test_session_start_tags_the_pane_with_the_new_conversation(tmp_path, indent, source):
+    hook_input = json.dumps({"session_id": "5f0c-new", "transcript_path": "/x.jsonl", "source": source}, indent=indent)
+    said = run_session_start(tmp_path, hook_input, "claude:4e1b-old")
+    assert "set -p -t %9 @agent_session claude:5f0c-new" in said
+
+
+def test_session_start_leaves_an_untagged_pane_untagged(tmp_path):
+    said = run_session_start(tmp_path, json.dumps({"session_id": "5f0c-new", "source": "clear"}), "")
+    assert not any(line.startswith("set") and "@agent_session" in line for line in said)
+
+
+def test_session_start_ignores_a_session_id_that_isnt_one(tmp_path):
+    said = run_session_start(tmp_path, '{"session_id": "x; touch pwned", "source": "clear"}', "claude:4e1b-old")
+    assert not any(line.startswith("set") and "@agent_session" in line for line in said)
+
+
 def test_pane_scan_lists_the_panes_waiting_for_your_ok_with_when_they_asked(fake_tmux):
     state, _ = fake_tmux
     state["panes"] = [("%2 @1 2 claude:a", "permission", 128, "", "1796577449", "working"),

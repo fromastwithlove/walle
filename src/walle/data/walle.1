@@ -696,8 +696,12 @@ the session index and the context sizes; deleting it is safe.
 .Bl -bullet
 .It
 Your Claude settings stay untouched.
-walle passes Claude its hooks (for the marks, and to clear the history on
-.Ql /clear )
+walle passes Claude its hooks (for the marks, to clear the history on
+.Ql /clear ,
+and to show only the new conversation as running after
+.Ql /clear
+or
+.Ql /resume )
 and a status line (for the plan's usage in the status bar and how full each
 session's context is) with
 .Ql claude --settings ,
