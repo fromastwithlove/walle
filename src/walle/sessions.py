@@ -289,6 +289,13 @@ def note_marks(entered, marks, now, asked=None):
     return out
 
 
+def next_needing(rows, marks, after=None):
+    """The first session row after the row whose ref is after whose mark (ref -> mark) is !, going round to the top;
+    after itself comes last, so a lone ! is found again. None when no session needs you."""
+    at = next((i for i, r in enumerate(rows) if r["ref"] == after), -1)
+    return next((r for r in rows[at + 1:] + rows[:at + 1] if r["row"] == "session" and marks.get(r["ref"]) == "!"), None)
+
+
 def shown_since(s, mark, entered):
     """When a row's time counts from (epoch ms): for ! and ● the moment the session got that mark, where the list saw
     it; else, and until then, Claude's last write to the transcript."""

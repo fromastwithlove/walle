@@ -12,7 +12,7 @@ from pathlib import Path
 from .common import HOME, WalleError, age, size
 from .sessions import (
     SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
-    note_marks, project_roots, session_state, shown_since, tree
+    next_needing, note_marks, project_roots, session_state, shown_since, tree
 )
 from .issues import (
     REFRESH as ISSUES_REFRESH, branch_type, known_repos, load_cache, refresh as refresh_issues, remember_team,
@@ -43,11 +43,12 @@ BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x",
        ("/", "search"), ("space", "mark"), ("tab", "issues"), ("?", "more")]
 ISSUE_BAR = [("enter", "start"), ("n", "in repo"), ("p", "other repo"), ("b", "browser"), ("/", "search"), ("r", "refresh"),
              ("tab", "sessions"), ("?", "more")]
-NAV = ("j", "k", "g", "G", "/", "?", "q", "\x1b", "\t")
+NAV = ("j", "k", "g", "G", "/", "?", "q", "\x1b", "\t", "!")
 HELP = [
     ("↑ ↓  j k", "move"),
     ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
     ("n", "new Claude in that folder"),
+    ("!", "next session that needs you, on the right; again, the one after; from issues too"),
     ("t", "new worktree in that repo: ticket or name, then its branch; Claude in it"),
     ("s", "shell in that folder: cd anywhere, then run claude"),
     ("x", "close a running session"),
@@ -847,7 +848,8 @@ def tui():
                 try:
                     step(stdscr)
                     items = view.get("items") or []
-                    if items:
+                    # After tab, the rows are still the other tab's; switch_tab already put back this tab's selection.
+                    if items and view["items_tab"] == view["tab"]:
                         view["selref"] = items[min(view["sel"], len(items) - 1)]["ref"]
                 except SystemExit:
                     raise
@@ -989,6 +991,36 @@ def tui():
                 view["issue_roots"][p["issue"]["ref"]] = root
             start_issue(stdscr, p["issue"], p["here"])
 
+    def jump_to_needing(items):
+        """!: open the next session marked ! after the selected one on the right, and select it."""
+        issues_tab = view["tab"] == "issues"
+        with lock:
+            rows = tree(view["all"], view.get("roots", {}), view.get("worktrees", {}))
+            marks = {s["ref"]: mark_of(state_for(s), True) for s in view["all"] if s["isLive"] and not s["isCurrent"]}
+        after = view["selrefs"].get("sessions") if issues_tab else view.get("selref")
+        found = next_needing(rows, marks, after)
+        if not found:
+            view["msg"] = "No session needs you."
+            return
+        if issues_tab and not tmux_mode:
+            switch_tab()
+            issues_tab = False
+        if issues_tab:
+            view["selrefs"]["sessions"] = found["ref"]
+        else:
+            if found["ref"] not in {x["ref"] for x in items}:
+                view["query"] = ""
+                with lock:
+                    items = view["items"] = shown()
+            view["selref"], view["sel"] = found["ref"], [x["ref"] for x in items].index(found["ref"])
+        more = sum(1 for m in marks.values() if m == "!") - 1
+        rest = f"{more} more need you; ! goes on." if more else ""
+        if not tmux_mode:
+            view["msg"] = f"“{found['title'][:40]}” needs you; it runs elsewhere. {rest}".strip()
+            return
+        view["msg"] = tmux_open(found) or rest
+        reload()
+
     def switch_tab():
         view["selrefs"][view["tab"]] = view.get("selref")
         view["tab"] = "issues" if view["tab"] == "sessions" else "sessions"
@@ -999,7 +1031,7 @@ def tui():
             check_popup()
             with lock:
                 items = shown()
-                view["items"] = items
+                view["items"], view["items_tab"] = items, view["tab"]
                 refs = [x["ref"] for x in items]
                 ticket, ref, msg = view.get("want") or (None, None, None)
                 if ref in refs:
@@ -1061,6 +1093,8 @@ def tui():
                 return issue_key(stdscr, ch, cur)
             if ch == "\x1b" and view["query"]:
                 view["query"], view["sel"], view["top"] = "", 0, 0
+            elif ch == "!":
+                jump_to_needing(items)
             elif ch == "?":
                 view["help"] = True
             elif ch in ("q", "\x1b") and not tmux_mode:

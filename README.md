@@ -72,6 +72,7 @@ The Issues tab is optional: it lists your Linear cycle with a personal API key i
 | --- | --- |
 | `⏎` | open the session; on a project or worktree, a new Claude there |
 | `n` | a new Claude in that folder |
+| `!` | the next session that needs you |
 | `t` | a new worktree, with Claude in it |
 | `s` | a shell in that folder |
 | `⌫` | delete a session, or remove a worktree |

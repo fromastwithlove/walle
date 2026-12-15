@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from walle import sessions
-from walle.sessions import mark_of, note_marks, shown_since
+from walle.sessions import mark_of, next_needing, note_marks, shown_since
 
 
 def agents(monkeypatch, code, out="", err=""):
@@ -83,6 +83,28 @@ def test_note_marks_keeps_the_time_while_the_mark_stays_and_starts_it_again_when
 
 def test_note_marks_forgets_a_session_that_stopped_running():
     assert note_marks({"claude:a": ("●", 10)}, {}, 100) == {}
+
+
+ROWS = [{"row": "project", "ref": "project:my-app"}, {"row": "session", "ref": "claude:a"},
+        {"row": "worktree", "ref": "worktree:/w/APP-123"}, {"row": "session", "ref": "claude:b"},
+        {"row": "session", "ref": "claude:c"}, {"row": "project", "ref": "project:other"}, {"row": "session", "ref": "claude:d"}]
+
+
+@pytest.mark.parametrize("after, found", [
+    (None, "claude:a"), ("project:my-app", "claude:a"), ("claude:a", "claude:c"), ("worktree:/w/APP-123", "claude:c"),
+    ("claude:c", "claude:d"), ("claude:d", "claude:a"), ("claude:gone", "claude:a"),
+])
+def test_next_needing_finds_the_next_session_with_a_bang_below_the_row_and_goes_round_to_the_top(after, found):
+    marks = {"claude:a": "!", "claude:b": "●", "claude:c": "!", "claude:d": "!"}
+    assert next_needing(ROWS, marks, after)["ref"] == found
+
+
+def test_next_needing_finds_a_lone_bang_again_from_its_own_row():
+    assert next_needing(ROWS, {"claude:b": "!"}, "claude:b")["ref"] == "claude:b"
+
+
+def test_next_needing_finds_nothing_when_no_session_needs_you():
+    assert next_needing(ROWS, {"claude:a": "✻", "claude:b": "●"}, "claude:a") is None
 
 
 @pytest.mark.parametrize("mark, entered, ms", [

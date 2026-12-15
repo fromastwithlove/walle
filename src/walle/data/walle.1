@@ -301,6 +301,14 @@ move
 open the session on the right; on a project or worktree, a new Claude there
 .It n
 a new Claude in that folder
+.It \&!
+open the next session marked
+.Sq \&!
+on the right and select it: the first one below the selected row, going round
+to the top, so pressing it again goes on to the one after; a search that hides
+it is cleared.
+It works on the Issues tab too, from the row selected on the sessions one.
+Outside tmux it only selects the session, which runs elsewhere
 .It t
 a new worktree in that repo, with Claude in it; see
 .Sx WORKTREES
