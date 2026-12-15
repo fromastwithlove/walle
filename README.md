@@ -78,7 +78,7 @@ The Issues tab is optional: it lists your Linear cycle with a personal API key i
 | `⌫` | delete a session, or remove a worktree |
 | `/` | search as you type |
 | `tab` | sessions or issues |
-| `?` | every key |
+| `?` | every key and mark |
 | `⇧←` `⇧→` | switch between the list and Claude |
 | `Ctrl-A [` | hide or show the list |
 | `Ctrl-A k` | scroll back through Claude's output |

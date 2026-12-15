@@ -5,8 +5,10 @@ import os
 import re
 import subprocess
 import tempfile
+import textwrap
 import threading
 import time
+from itertools import zip_longest
 from pathlib import Path
 
 from . import statelog
@@ -45,57 +47,94 @@ BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x",
 ISSUE_BAR = [("enter", "start"), ("n", "in repo"), ("p", "other repo"), ("b", "browser"), ("/", "search"), ("r", "refresh"),
              ("tab", "sessions"), ("?", "more")]
 NAV = ("j", "k", "g", "G", "/", "?", "q", "\x1b", "\t", "!")
+# The ? screen by section: (heading, the tab it's about, entries); the tab you're on puts its own first.
 HELP = [
-    ("↑ ↓  j k", "move"),
-    ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
-    ("n", "new Claude in that folder"),
-    ("!", "next session that needs you, on the right; again, the one after; from issues too"),
-    ("t", "new worktree in that repo: ticket or name, then its branch; Claude in it"),
-    ("s", "shell in that folder: cd anywhere, then run claude"),
-    ("x", "close a running session"),
-    ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),
-    ("space", "mark; ⌫ deletes all marked"),
-    ("e", "mark empty sessions"),
-    ("/", "search as you type; ⏎ keeps it, esc clears it"),
-    ("w", "open in a Terminal window"),
-    ("r", "refresh now"),
-    ("tab", "switch between sessions and issues"),
-    ("", ""),
-    ("issue ⏎", "its worktree; else the new-worktree form, filled in from the issue"),
-    ("issue n", "Claude in its repo, no worktree"),
-    ("issue p", "start it in another repo, for this issue only"),
-    ("issue b", "open it in the browser"),
-    ("⑂", "a worktree named after the issue exists"),
-    ("◐ ○ ◌", "started, to do, backlog; yellow, green review, blue testing, red blocked"),
-    ("⇈ ↑ = ↓", "priority: urgent, high, medium, low"),
-    ("⑂ my-app", "the repo of the issue's worktree; green until it exists, ? until picked"),
-    ("⚑ 0.3", "a GitHub issue's open milestone and when it's due; issues go by it, due soonest first"),
-    ("◷ 4d ago", "the issue's last update"),
-    ("✓ 2m  ✕ 2m", "a heading's issues checked 2 minutes ago; ✕ the check since then failed"),
-    ("", ""),
-    ("✻", "working"),
-    ("!", "needs your OK or an answer"),
-    ("●", "running, waiting for you"),
-    ("● 5m", "how long ! or ● has waited; else since Claude last wrote"),
-    ("", ""),
-    ("↑ ↓", "git: commits to push, to pull"),
-    ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
-    ("✖", "conflicts; none of these: no local changes"),
-    ("merged", "its remote branch is deleted and its work is in the default branch: ⌫ removes the worktree"),
-    ("gone", "its remote branch is deleted, but its work isn't in the default branch"),
-    ("42k ctx", "context: yellow from halfway to Claude's auto-compact, orange from three quarters"),
-    ("↻", "times Claude compacted the context, in yellow: it has lost detail"),
-    ("", ""),
-    ("⇧← ⇧→", "list <-> Claude"),
-    ("^A space", "last pane"),
-    ("^A [", "hide / show this list"),
-    ("^A k", "scroll: ↑ ↓ a line, k j 3 lines, u d half screen, g G ends, / text ⏎ then n N, q back"),
-    ("drag", "copy to the clipboard; or ^A v, v to start, y to copy"),
-    ("^A z", "zoom: only the pane you're in"),
-    ("^A x", "close a pane"),
-    ("^A d", "detach, keeps running"),
-    ("^A ^A", "send it through (Ctrl-A: start of line)"),
+    ("Sessions", "sessions", [
+        ("↑ ↓  j k", "move"),
+        ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
+        ("n", "new Claude in that folder"),
+        ("!", "next session that needs you, on the right; again, the one after; from issues too"),
+        ("t", "new worktree in that repo: ticket or name, then its branch; Claude in it"),
+        ("s", "shell in that folder: cd anywhere, then run claude"),
+        ("x", "close a running session"),
+        ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),
+        ("space", "mark; ⌫ deletes all marked"),
+        ("e", "mark empty sessions"),
+        ("/", "search as you type; ⏎ keeps it, esc clears it"),
+        ("w", "open in a Terminal window"),
+        ("r", "refresh now"),
+        ("tab", "switch between sessions and issues"),
+    ]),
+    ("Session marks", "sessions", [
+        ("✻", "working"),
+        ("!", "needs your OK or an answer"),
+        ("●", "running, waiting for you"),
+        ("● 5m", "how long ! or ● has waited; else since Claude last wrote"),
+    ]),
+    ("Git and context", "sessions", [
+        ("↑ ↓", "git: commits to push, to pull"),
+        ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
+        ("✖", "conflicts; none of these: no local changes"),
+        ("merged", "its remote branch is deleted and its work is in the default branch: ⌫ removes the worktree"),
+        ("gone", "its remote branch is deleted, but its work isn't in the default branch"),
+        ("42k ctx", "context: yellow from halfway to Claude's auto-compact, orange from three quarters"),
+        ("↻", "times Claude compacted the context, in yellow: it has lost detail"),
+    ]),
+    ("Issues", "issues", [
+        ("⏎  o", "its worktree; else the new-worktree form, filled in from the issue"),
+        ("n", "Claude in its repo, no worktree"),
+        ("p", "start it in another repo, for this issue only"),
+        ("b", "open it in the browser"),
+        ("r", "look for issues now"),
+    ]),
+    ("Issue marks", "issues", [
+        ("⑂", "a worktree named after the issue exists"),
+        ("◐ ○ ◌", "started, to do, backlog; yellow, green review, blue testing, red blocked"),
+        ("⇈ ↑ = ↓", "priority: urgent, high, medium, low"),
+        ("⑂ my-app", "the repo of the issue's worktree; green until it exists, ? until picked"),
+        ("⚑ 0.3", "a GitHub issue's open milestone and when it's due; issues go by it, due soonest first"),
+        ("◷ 4d ago", "the issue's last update"),
+        ("✓ 2m ✕ 2m", "a heading's issues checked 2 minutes ago; ✕ the check since then failed"),
+    ]),
+    ("tmux", None, [
+        ("⇧← ⇧→", "list <-> Claude"),
+        ("^A space", "last pane"),
+        ("^A [", "hide / show this list"),
+        ("^A k", "scroll: ↑ ↓ a line, k j 3 lines, u d half screen, g G ends, / text ⏎ then n N, q back"),
+        ("drag", "copy to the clipboard; or ^A v, v to start, y to copy"),
+        ("^A z", "zoom: only the pane you're in"),
+        ("^A x", "close a pane"),
+        ("^A d", "detach, keeps running"),
+        ("^A ^A", "send it through (Ctrl-A: start of line)"),
+    ]),
 ]
+HELP_COLUMN = 76  # the ? screen goes to two columns when two of these fit
+
+
+def help_rows(tab, width, prefix="^A"):
+    """The ? screen's lines as (x, text, role) pieces: the tab's sections first, in two columns when they fit."""
+    sections = sorted(HELP, key=lambda section: section[1] != tab)
+    two = width >= 2 * HELP_COLUMN
+    column = width // 2 if two else width
+    room = max(8, column - 13)
+    blocks = []
+    for heading, _, entries in sections:
+        block = [[(2, heading, "project")]]
+        for key, what in entries:
+            parts = textwrap.wrap(what, room) or [""]
+            block.append([(2, key.replace("^A", prefix)[:9], "key"), (12, parts[0], "text")])
+            block += [[(12, part, "text")] for part in parts[1:]]
+        blocks.append(block + [[]])
+    if two:
+        # Whole sections per column, split where the taller column is shortest.
+        split = min(range(1, len(blocks)), key=lambda n: max(sum(map(len, blocks[:n])), sum(map(len, blocks[n:]))))
+        left, right = sum(blocks[:split], []), sum(blocks[split:], [])
+        rows = [a + [(x + column, text, role) for x, text, role in b] for a, b in zip_longest(left, right, fillvalue=[])]
+    else:
+        rows = sum(blocks, [])
+    while rows and not rows[-1]:
+        rows.pop()
+    return rows
 
 
 class SafeScreen:
@@ -583,17 +622,14 @@ def tui():
             bar_rows = [[("enter", f"start, remember for {team}" if picking["team"] else "start there"), ("esc", "cancel")]]
         bottom = h - len(bar_rows) - 1
         if view["help"]:
-            import textwrap
-            y, room = 2, max(8, w - 13)
-            for key, what in HELP:
-                parts = textwrap.wrap(what, room) or [""]
-                if y + len(parts) > bottom - 2:
-                    break
-                stdscr.addnstr(y, 2, key.replace("^A", prefix), 9, C["key"])
-                for part in parts:
-                    stdscr.addnstr(y, 12, part, room, C["text"])
-                    y += 1
-            stdscr.addnstr(bottom - 1, 2, "press any key to go back", w - 3, C["muted"])
+            rows, room = help_rows(view["tab"], w, prefix), max(1, h - 5)
+            view["help_top"] = top = max(0, min(view["help_top"], len(rows) - room))
+            for y, row in enumerate(rows[top:top + room], 2):
+                for x, text, role in row:
+                    stdscr.addnstr(y, x, text, w - 1 - x, C[role])
+            for n, (key, what) in enumerate(([("j k", "scroll")] if len(rows) > room else []) + [("esc", "back")]):
+                stdscr.addnstr(h - 2, 1 + n * 13, key, 5, C["key"])
+                stdscr.addnstr(h - 2, 2 + n * 13 + len(key), what, 12 - len(key) - 1, C["label"])
             stdscr.refresh()
             view["redraw_at"] = float("inf")
             return
@@ -1075,7 +1111,14 @@ def tui():
             h, _ = stdscr.getmaxyx()
             cur = items[view["sel"]] if items else None
             if view["help"]:
-                view["help"] = False
+                # The drawing keeps the scroll in range; any key that doesn't scroll goes back.
+                page = max(1, h - 5)
+                moves = {curses.KEY_DOWN: 1, "j": 1, curses.KEY_UP: -1, "k": -1, curses.KEY_NPAGE: page, " ": page,
+                         curses.KEY_PPAGE: -page, "g": -view["help_top"], "G": 10 ** 6, curses.KEY_RESIZE: 0}
+                if ch in moves:
+                    view["help_top"] = max(0, view["help_top"] + moves[ch])
+                else:
+                    view["help"] = False
                 return
             if view.get("picking"):
                 return pick_key(stdscr, ch)
@@ -1106,7 +1149,7 @@ def tui():
             elif ch == "!":
                 jump_to_needing(items)
             elif ch == "?":
-                view["help"] = True
+                view["help"], view["help_top"] = True, 0
             elif ch in ("q", "\x1b") and not tmux_mode:
                 view["done"] = ("quit", None)
                 return

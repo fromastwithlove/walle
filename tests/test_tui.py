@@ -1,6 +1,6 @@
 import pytest
 
-from walle.tui import LABEL, context_role, ends_role, flow, status_look
+from walle.tui import HELP, HELP_COLUMN, LABEL, context_role, ends_role, flow, help_rows, status_look
 
 
 @pytest.mark.parametrize("status, stage, look", [
@@ -46,3 +46,31 @@ def test_flow_moves_a_part_that_does_not_fit_to_the_next_row_without_a_separator
 def test_ends_role_turns_orange_from_3_days_and_red_on_the_last_day(monkeypatch, left, role):
     monkeypatch.setattr("walle.tui.time.time", lambda: 1_000_000)
     assert ends_role((1_000_000 + left) * 1000, "error") == role
+
+
+def pieces(rows, role):
+    """The texts in a role, down the left column, then down the right one."""
+    found = [(x >= HELP_COLUMN, y, text) for y, row in enumerate(rows) for x, text, r in row if r == role]
+    return [text for _, _, text in sorted(found)]
+
+
+def test_help_rows_put_the_sections_of_the_tab_you_are_on_first():
+    assert pieces(help_rows("sessions", 60), "project") == [
+        "Sessions", "Session marks", "Git and context", "Issues", "Issue marks", "tmux"]
+    assert pieces(help_rows("issues", 60), "project") == [
+        "Issues", "Issue marks", "Sessions", "Session marks", "Git and context", "tmux"]
+
+
+@pytest.mark.parametrize("width", [30, 60, 2 * HELP_COLUMN - 1, 2 * HELP_COLUMN, 200])
+def test_help_rows_show_every_entry_in_order_within_the_width(width):
+    rows = help_rows("sessions", width, prefix="^B")
+    assert pieces(rows, "key") == [key.replace("^A", "^B")[:9] for _, _, entries in HELP for key, _ in entries]
+    assert all(x + len(text) <= width - 1 for row in rows for x, text, _ in row)
+    assert rows[0] and rows[-1]
+
+
+def test_help_rows_go_to_two_shorter_columns_of_whole_sections_when_two_fit():
+    one, two = help_rows("issues", 2 * HELP_COLUMN - 1), help_rows("issues", 2 * HELP_COLUMN)
+    assert all(x < HELP_COLUMN for row in one for x, _, _ in row)
+    assert len(two) < len(one) * 3 / 4
+    assert pieces(two, "project") == pieces(one, "project")
