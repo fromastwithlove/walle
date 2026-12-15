@@ -39,8 +39,22 @@ def newest_release(clone):
     return max(tags, key=lambda t: tuple(int(n) for n in RELEASE.match(t).groups()), default=None)
 
 
-def update(clone=CLONE):
-    """Check out the newest release in a clone that follows releases. Returns (message, whether it moved)."""
+def has_local_work(clone):
+    """Changes to tracked files, or commits that aren't on origin."""
+    changes = git(clone, "status", "--porcelain", "--untracked-files=no")
+    ahead = git(clone, "rev-list", "--max-count=1", "HEAD", "--not", "--remotes=origin")
+    return bool(changes.returncode or ahead.returncode or changes.stdout.strip() or ahead.stdout.strip())
+
+
+def checkout(clone, release):
+    r = git(clone, "checkout", "--quiet", "--detach", release)
+    if r.returncode:
+        raise WalleError(f"git checkout {release} failed: {(r.stderr or r.stdout).strip()[:200]}")
+
+
+def update(clone=CLONE, ask=None):
+    """Check out the newest release in a clone that follows releases. Returns (message, whether it moved).
+    A clone on a branch switches only when ask(question) says yes: a fresh clone looks like walle's own work."""
     if not is_clone(clone):
         raise WalleError("this walle is an installed package, not a clone: update it the way you installed it")
     # --force: a release tag moved upstream would otherwise stop every later update.
@@ -48,6 +62,13 @@ def update(clone=CLONE):
     branch = git(clone, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
     if branch:
         newest = newest_release(clone)
+        if newest and ask and not has_local_work(clone) and ask(
+                f"This clone is on the branch {branch}, for working on walle. "
+                f"Follow releases instead and check out {newest}? [y/N] "):
+            was = version(clone)
+            checkout(clone, newest)
+            return (f"walle {was} → {newest[1:]}  {RELEASES}{newest}\n"
+                    f"Back to working on walle: git -C {clone} checkout {branch}"), True
         follow = f"\nTo follow releases instead: git -C {clone} checkout {newest}" if newest else ""
         return f"This clone is on the branch {branch}, for working on walle: update it with `git pull`.{follow}", False
     if r.returncode:
@@ -63,7 +84,5 @@ def update(clone=CLONE):
         return f"walle {here[1:]} is the newest release.", False
     if git(clone, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise WalleError(f"{clone} has local changes; commit or undo them first")
-    r = git(clone, "checkout", "--quiet", "--detach", newest)
-    if r.returncode:
-        raise WalleError(f"git checkout {newest} failed: {(r.stderr or r.stdout).strip()[:200]}")
+    checkout(clone, newest)
     return f"walle {here[1:]} → {newest[1:]}  {RELEASES}{newest}", True

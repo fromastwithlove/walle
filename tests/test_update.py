@@ -145,3 +145,65 @@ def test_update_says_when_there_is_no_release_yet(tmp_path):
     git(clone, "checkout", "-q", "--detach")
     with pytest.raises(WalleError, match="no release yet"):
         update(clone)
+
+
+def asked(answer):
+    questions = []
+
+    def ask(question):
+        questions.append(question)
+        return answer
+    return ask, questions
+
+
+def test_update_on_a_fresh_clone_switches_to_the_newest_release_when_told_to(clone):
+    clone, _ = clone
+    git(clone, "checkout", "-q", "main")
+    ask, questions = asked(True)
+    message, moved = update(clone, ask)
+    assert moved
+    assert len(questions) == 1 and "v0.10.0" in questions[0]
+    assert version(clone) == "0.10.0"
+    assert "→ 0.10.0" in message and "checkout main" in message
+
+
+def test_update_on_a_fresh_clone_stays_on_the_branch_when_told_not_to(clone):
+    clone, _ = clone
+    git(clone, "checkout", "-q", "main")
+    head = git(clone, "rev-parse", "HEAD")
+    ask, questions = asked(False)
+    message, moved = update(clone, ask)
+    assert not moved and questions
+    assert "git pull" in message
+    assert git(clone, "rev-parse", "HEAD") == head
+
+
+def test_update_on_a_branch_with_local_changes_doesnt_ask(clone):
+    clone, _ = clone
+    git(clone, "checkout", "-q", "main")
+    (clone / "src" / "walle" / "__init__.py").write_text("changed\n")
+    ask, questions = asked(True)
+    message, moved = update(clone, ask)
+    assert not moved and not questions
+    assert "git pull" in message and "checkout v0.10.0" in message
+
+
+def test_update_on_a_branch_with_commits_not_on_origin_doesnt_ask(clone):
+    clone, _ = clone
+    git(clone, "checkout", "-q", "main")
+    commit(clone, "notes.txt")
+    head = git(clone, "rev-parse", "HEAD")
+    ask, questions = asked(True)
+    message, moved = update(clone, ask)
+    assert not moved and not questions
+    assert git(clone, "rev-parse", "HEAD") == head
+
+
+def test_update_on_a_branch_without_releases_doesnt_ask(tmp_path):
+    clone = tmp_path / "walle"
+    clone.mkdir()
+    git(clone, "init", "-q", "-b", "main")
+    commit(clone, "src/walle/__init__.py")
+    ask, questions = asked(True)
+    message, moved = update(clone, ask)
+    assert not moved and not questions

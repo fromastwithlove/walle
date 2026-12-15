@@ -47,12 +47,12 @@ You need macOS 15 or newer, tmux 3.3 or newer, git, Python 3.9+ and Claude Code.
 
 ```sh
 git clone https://github.com/fromastwithlove/walle.git ~/walle
-git -C ~/walle checkout "$(git -C ~/walle tag --list 'v*' --sort=-v:refname | head -1)"    # the newest release
 mkdir -p ~/.local/bin
 ln -s ~/walle/walle ~/.local/bin/walle    # any folder on your PATH
+walle update                              # answer y to switch to the newest release
 ```
 
-`walle update` moves it to each new release. To work on walle, stay on `main` and update with `git pull`.
+`walle update` moves it to each new release. To work on walle, answer no, stay on `main` and update with `git pull`.
 
 To uninstall, run `walle uninstall`: it lists what walle left (the workspace, its cache and settings, its git config, your Linear key, the link and the clone), asks, and removes it. Files go to the Trash. Your worktrees in `<repo>/.worktrees` and your Claude sessions are your work, so they stay.
 

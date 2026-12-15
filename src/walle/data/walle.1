@@ -232,6 +232,12 @@ On a branch, where you work on walle, it fetches only the tags, leaves the
 branch and the files alone, and says to use
 .Ql git pull ,
 or which release to check out to follow releases instead.
+A fresh clone is on a branch too: when the branch has no local changes and no
+commits that aren't on
+.Ql origin ,
+and it runs in a terminal, it asks whether to follow releases, and on
+.Ql y
+checks out the newest one; the branch stays, to go back to.
 An installed package updates with the tool that installed it.
 .It Cm uninstall
 Remove walle and everything it left on this machine: it stops the workspace,

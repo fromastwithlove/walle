@@ -150,10 +150,18 @@ def cmd_clean(target, yes):
         print(f"Your shell is still in the removed folder: cd {sh_quote(plan['root'])}")
 
 
+def ask_yes(question):
+    try:
+        return input(question).strip().lower() == "y"
+    except EOFError:
+        print()
+        return False
+
+
 def cmd_update():
     from .update import update
     try:
-        message, moved = update()
+        message, moved = update(ask=ask_yes if sys.stdin.isatty() else None)
     except WalleError as e:
         raise SystemExit(f"walle: {e}")
     print(message)
