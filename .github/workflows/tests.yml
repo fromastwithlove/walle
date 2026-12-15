@@ -4,22 +4,35 @@ on:
   push:
     branches: [main]
   pull_request:
-  # release.yml runs them before a release.
+  # release.yml runs them on macOS before a release.
   workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-latest
+
+# A newer push replaces a run still waiting for a runner; a release's run is never cancelled.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   pytest:
-    runs-on: macos-latest
+    # Linux runners start within seconds, macOS ones can wait many minutes: see docs/decisions/0005.
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     strategy:
       matrix:
         # The oldest Python walle supports (macOS's own python3) and the newest.
         python: ["3.9", "3.15"]
     steps:
       - uses: actions/checkout@v7
-      # Through setup-uv, so each Python gets its own cache key; two jobs saving the same one make a warning.
-      # Only pushes to main save it: a release runs these tests while the push before it still does.
+      # macOS has mandoc, Ubuntu doesn't: without it the manual's lint test is skipped.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mandoc
+      # Through setup-uv, so each Python and system gets its own cache key; two jobs saving the same one make a warning.
+      # Pull requests don't save it: their caches only serve that pull request.
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
-          save-cache: ${{ github.event_name == 'push' }}
+          save-cache: ${{ github.event_name != 'pull_request' }}
       - run: uv run pytest -q

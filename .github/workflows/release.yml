@@ -20,10 +20,12 @@ jobs:
   tests:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/tests.yml
+    with:
+      runner: macos-latest
 
   release:
     needs: tests
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
