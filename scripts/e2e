@@ -1,0 +1,101 @@
+#!/bin/sh
+# This clone's walle on a throwaway tmux server, to check a change end to end; never the walle server in use.
+#
+#   sh scripts/e2e start [DIR]          walle with a temporary HOME and TMUX_TMPDIR, started in DIR (default:
+#                                       a new git repo in that folder); replaces the run before
+#   sh scripts/e2e wait [-t SECS] TEXT  until TEXT is on screen (10 s); else print the screen and fail
+#   sh scripts/e2e keys KEY...          tmux send-keys to walle: keys j Enter
+#   sh scripts/e2e screen               what's on screen
+#   sh scripts/e2e tmux ARGS...         a tmux command on that walle server: tmux show -gv @c_text
+#   sh scripts/e2e stop                 kill both servers and remove the folder
+#
+# `claude` is a stand-in that does nothing: Claude Code isn't logged in with a temporary HOME.
+set -u
+root=$(cd "$(dirname "$0")/.." && pwd)
+state=${E2E_STATE:-$(git -C "$root" rev-parse --absolute-git-dir)/walle-e2e}
+uid=$(id -u)
+unset TMUX TMUX_PANE
+for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+
+# Our own tmux calls name the socket by full path: with -L, a missing TMUX_TMPDIR would fall back to the real one.
+outer() { tmux -S "$dir/e2e" "$@"; }
+inner() { tmux -S "$dir/tmux-$uid/walle" "$@"; }
+
+use() {
+    dir=$(cat "$state" 2>/dev/null)
+    [ -d "$dir" ] || { echo "e2e: nothing running; sh scripts/e2e start" >&2; exit 1; }
+    export TMUX_TMPDIR="$dir" HOME="$dir/home" PATH="$dir/bin:$PATH"
+}
+
+stop() {
+    [ -f "$state" ] || return 0
+    dir=$(cat "$state")
+    case $dir in
+        */walle-e2e.*) ;;
+        *) echo "e2e: $state doesn't name a walle-e2e folder" >&2; return 1 ;;
+    esac
+    if [ -d "$dir" ]; then
+        inner kill-server 2>/dev/null
+        outer kill-server 2>/dev/null
+        rm -rf "$dir"
+    fi
+    rm -f "$state"
+}
+
+screen() { outer capture-pane -p -t e2e; }
+
+wait_for() {
+    secs=10
+    if [ "${1-}" = -t ]; then secs=$2; shift 2; fi
+    tries=$((secs * 20))
+    while [ "$tries" -gt 0 ]; do
+        screen 2>/dev/null | grep -qF -- "$*" && return 0
+        sleep 0.05
+        tries=$((tries - 1))
+    done
+    echo "e2e: no \"$*\" on screen after ${secs} s:" >&2
+    screen >&2
+    exit 1
+}
+
+start() {
+    stop || exit 1
+    if [ -n "${1-}" ] && [ ! -d "$1" ]; then echo "e2e: no folder $1" >&2; exit 1; fi
+    tmp=${TMPDIR:-/tmp}
+    dir=$(mktemp -d "${tmp%/}/walle-e2e.XXXXXX") || exit 1
+    printf '%s\n' "$dir" > "$state"
+    trap stop EXIT
+    trap 'exit 1' HUP INT TERM
+    mkdir "$dir/home" "$dir/bin"
+    : > "$dir/home/.zshrc"
+    for t in /usr/bin/true /bin/true; do [ -x "$t" ] && break; done
+    ln -s "$t" "$dir/bin/claude"
+    export TMUX_TMPDIR="$dir" HOME="$dir/home" PATH="$dir/bin:$PATH" GIT_CONFIG_NOSYSTEM=1
+    folder=${1:-$dir/project}
+    if [ -z "${1-}" ]; then
+        git init -q "$folder" &&
+            git -C "$folder" -c user.name=e2e -c user.email=e2e@example.com commit -q --allow-empty -m "First commit" ||
+            exit 1
+    fi
+    # Without a status bar the pane is the whole 160×45; a walle that exits keeps its last screen to look at.
+    printf 'set -g status off\nset -g remain-on-exit on\n' > "$dir/outer.conf"
+    outer -f "$dir/outer.conf" new-session -d -s e2e -x 160 -y 45 -c "$folder" "exec '$root/walle'" || exit 1
+    tries=200
+    until inner has-session -t =walle 2>/dev/null; do
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] || { echo "e2e: walle's tmux server didn't start:" >&2; screen >&2; exit 1; }
+        sleep 0.05
+    done
+    trap - EXIT HUP INT TERM
+    echo "walle runs in $dir; sh scripts/e2e screen shows it, sh scripts/e2e stop ends it"
+}
+
+case ${1-} in
+    start) shift; start "$@" ;;
+    wait) shift; use; wait_for "$@" ;;
+    keys) shift; use; outer send-keys -t e2e "$@" ;;
+    screen) use; screen ;;
+    tmux) shift; use; inner "$@" ;;
+    stop) stop ;;
+    *) sed -n '3,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

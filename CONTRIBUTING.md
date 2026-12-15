@@ -5,6 +5,7 @@ walle is plain Python (3.9+, no packages) with curses and its own tmux server.
 ```sh
 ./walle            # this clone's code
 uv run pytest      # the tests, with a temporary HOME
+sh scripts/e2e     # start, check and stop this clone's walle on a throwaway tmux server
 ```
 
 - Docs change with the code: `src/walle/data/walle.1` (shown by `walle help`) is the full reference, checked with `mandoc -T lint`; `README.md` stays short.

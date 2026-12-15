@@ -44,3 +44,14 @@ walle is for anyone who runs Claude Code, so a feature must work on setups unlik
   - The title is a plain sentence about the outcome, with no prefix: walle builds the worktree name from it.
   - What to pick up next is the milestone: the next release's, named after its version (`0.2`), first, then `Later`. A new issue goes into one of them; `upstream` issues stay without.
 - The tmux features walle uses need tmux 3.3; check `tmux -V` before using anything newer.
+
+## Working on an issue
+
+In this order:
+
+1. Research best practices from well-established sources: the docs, changelogs and upstream issues of Claude Code, tmux and git, and mature tools that solve the same problem. Post it on the issue as a comment with the links.
+2. Read the code it touches and `docs/decisions/`.
+3. Plan the change, its tests, its docs (manual, README, `?` screen) and whether it needs a decision record: the path chosen and the options turned down.
+4. Write the tests first, then build until they pass, with one `uv run pytest` at the end.
+5. Check it end to end with `sh scripts/e2e start`, then `wait`, `keys` and `screen`: this clone's walle on a throwaway tmux server, never on the `walle` server in use. Say what the screen showed.
+6. Clean up with `sh scripts/e2e stop`, and remove anything else the work left.
