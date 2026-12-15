@@ -10,6 +10,7 @@ from pathlib import Path
 from .common import HOME, WalleError
 from .issues import LINEAR_KEY, known_repos, run
 from .sessions import all_sessions
+from .statelog import STATE
 from .update import CLONE, is_clone
 from .workspace import describe_panes, in_tmux, tmux, workspace_panes
 from .worktrees import git, repo_root
@@ -173,6 +174,7 @@ def plan(repos=None, clone=CLONE):
         "key": has_key(),
         "config": CONFIG if CONFIG.exists() else None,
         "cache": CACHE if CACHE.exists() else None,
+        "state": STATE if STATE.exists() else None,
         "links": links(clone) if clone else [],
         "clone": clone,
         "clone_notes": clone_notes(clone) if clone else [],
@@ -200,6 +202,8 @@ def describe(p):
         rows.append(("settings", f"{short(p['config'])} to the Trash"))
     if p["cache"]:
         rows.append(("cache", f"{short(p['cache'])} to the Trash"))
+    if p["state"]:
+        rows.append(("state log", f"{short(p['state'])} to the Trash"))
     for link in p["links"]:
         rows.append(("link", short(link)))
     if p["clone"]:
@@ -240,9 +244,11 @@ def remove(p):
         step(f"{short(p['config'])} to the Trash", lambda: to_trash(p["config"]))
     for link in p["links"]:
         step(f"link {short(link)}", lambda link=link: os.unlink(link))
-    # Late, so a pane still exiting after kill-server is less likely to write it again.
+    # Late, so a pane still exiting after kill-server is less likely to write them again.
     if p["cache"]:
         step(f"{short(p['cache'])} to the Trash", lambda: to_trash(p["cache"]))
+    if p["state"]:
+        step(f"{short(p['state'])} to the Trash", lambda: to_trash(p["state"]))
     if p["clone"]:
         step(f"{short(p['clone'])} to the Trash", lambda: to_trash(p["clone"]))
     return done, failed

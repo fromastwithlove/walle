@@ -54,7 +54,7 @@ walle update                              # answer y to switch to the newest rel
 
 `walle update` moves it to each new release. To work on walle, answer no, stay on `main` and update with `git pull`.
 
-To uninstall, run `walle uninstall`: it lists what walle left (the workspace, its cache and settings, its git config, your Linear key, the link and the clone), asks, and removes it. Files go to the Trash. Your worktrees in `<repo>/.worktrees` and your Claude sessions are your work, so they stay.
+To uninstall, run `walle uninstall`: it lists what walle left (the workspace, its cache, settings and state log, its git config, your Linear key, the link and the clone), asks, and removes it. Files go to the Trash. Your worktrees in `<repo>/.worktrees` and your Claude sessions are your work, so they stay.
 
 ## Quick start
 

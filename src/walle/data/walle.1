@@ -250,9 +250,10 @@ and
 lines in their
 .Pa .git/info/exclude ,
 the Linear key in the keychain,
-.Pa ~/.config/walle
-and
-.Pa ~/.cache/walle ,
+.Pa ~/.config/walle ,
+.Pa ~/.cache/walle
+and the state log
+.Pq Pa ~/.local/state/walle ,
 every
 .Ql walle
 on your
@@ -686,6 +687,14 @@ for Claude's fullscreen renderer (see
 after
 .Nm
 .Cm stop .
+.It Ev WALLE_STATE_LOG
+.Ql off
+to stop writing the state log (see
+.Sx FILES ) .
+.It Ev XDG_STATE_HOME
+Where the state log goes,
+.Pa ~/.local/state
+when unset.
 .El
 .Sh FILES
 .Bl -tag -width Ds
@@ -699,6 +708,45 @@ Gitignored files to copy into a new worktree, one per line.
 The cache: the issues from the last fetch
 .Pq Pa issues.json , No readable only by you ,
 the session index and the context sizes; deleting it is safe.
+.It Pa ~/.local/state/walle/states.jsonl
+The state log, in
+.Pa $XDG_STATE_HOME/walle
+when that's set: a line each time the list sees a running session change
+state, like
+.Bd -literal -offset indent
+{"time": "2026-12-15T10:42:07Z", "session": "<uuid>",
+ "cwd": "/src/my-app", "from": "working", "to": "permission"}
+.Ed
+.Pp
+The states are
+.Ql working
+.Pq ✻ ,
+.Ql permission
+and
+.Ql asking
+.Pq \&! ,
+and
+.Ql idle
+.Pq ● ;
+the time is UTC.
+A state lasts until the session's next line.
+.Ql from
+is
+.Ql null
+when the list didn't know the state before: the session just started, or the
+list wasn't running, as when it's hidden or the workspace is stopped.
+.Ql to
+is
+.Ql null
+when the session stopped running; one that stopped while the list wasn't
+running gets no such line.
+The list writes it only in the workspace.
+At 5 MB the log moves to
+.Pa states.1.jsonl ,
+replacing the one there, so the two keep months of changes in at most 10 MB.
+It's readable only by you, never leaves this machine, and isn't the cache;
+.Ql WALLE_STATE_LOG=off
+turns it off.
 .El
 .Sh NOTES
 .Bl -bullet

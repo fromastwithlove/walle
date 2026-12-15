@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import statelog
 from .common import HOME, WalleError, age, size
 from .sessions import (
     SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
@@ -432,12 +433,21 @@ def tui():
             tmux("set-option", "-p", "-t", pane, "@walle_state", state, ";", "set-option", "-p", "-t", pane, "@walle_main", state)
             live["states"][pane], live["seen"][pane] = state, (state, time.time())
 
+    logged = {}
+
     def note(live):
-        """When each running session got its mark, for the time on its row."""
-        marks = {x["ref"]: mark_of(state_for(x, live), True) for x in live.get("all", []) if x["isLive"]}
+        """When each running session got its mark, for the time on its row; in the workspace, changes go to the log."""
+        running = [x for x in live.get("all", []) if x["isLive"]]
+        states = {x["ref"]: state_for(x, live) for x in running}
+        marks = {ref: mark_of(state, True) for ref, state in states.items()}
         prompts = live.get("asked", {})
         asked = {ref: prompts[pane] for ref, pane in live.get("pane_of", {}).items() if pane in prompts}
         live["entered"] = note_marks(live.get("entered", {}), marks, time.time(), asked)
+        if tmux_mode:
+            rows, now = statelog.changes(logged, {x["id"]: states[x["ref"]] for x in running})
+            logged.clear()
+            logged.update(now)
+            statelog.write(rows, {x["id"]: x["cwd"] for x in live["all"]})
 
     def state_for(s, live=view):
         pane = live.get("pane_of", {}).get(s["ref"])

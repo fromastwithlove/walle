@@ -20,6 +20,7 @@ def machine(monkeypatch, tmp_path):
     monkeypatch.setattr(uninstall, "tmux", lambda *args: killed.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
     monkeypatch.setattr(uninstall, "CACHE", tmp_path / "cache" / "walle")
     monkeypatch.setattr(uninstall, "CONFIG", tmp_path / "config" / "walle")
+    monkeypatch.setattr(uninstall, "STATE", tmp_path / "state" / "walle")
     return {"trashed": trashed, "killed": killed}
 
 
@@ -51,6 +52,16 @@ def test_the_workspace_stops_first_and_the_clone_goes_last(monkeypatch, machine,
     assert not failed
     assert done[0] == "stopped the workspace" and machine["killed"] == [("kill-server",)]
     assert machine["trashed"] == [uninstall.CACHE, clone.resolve()]
+
+
+def test_the_state_log_is_listed_and_goes_to_the_trash_with_the_cache(machine, tmp_path):
+    uninstall.CACHE.mkdir(parents=True)
+    uninstall.STATE.mkdir(parents=True)
+    p = uninstall.plan(repos=[], clone=tmp_path / "not-a-clone")
+    assert ("state log", f"{uninstall.STATE} to the Trash") in uninstall.describe(p)
+    done, failed = uninstall.remove(p)
+    assert not failed
+    assert machine["trashed"] == [uninstall.CACHE, uninstall.STATE]
 
 
 def test_git_config_and_exclude_lines_go_and_the_values_are_shown(repo):

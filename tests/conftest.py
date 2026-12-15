@@ -7,7 +7,7 @@ import pytest
 # Before walle is imported: its paths come from HOME, so nothing here touches your ~/.claude, DerivedData or git config.
 os.environ["HOME"] = tempfile.mkdtemp(prefix="walle-home-")
 os.environ["WALLE_DERIVED_DATA_ROOT"] = os.path.join(os.environ["HOME"], "DerivedData")
-for name in ("WALLE_BRANCH_TYPES", "WALLE_TICKET_PROMPT", "WALLE_THEME"):
+for name in ("WALLE_BRANCH_TYPES", "WALLE_TICKET_PROMPT", "WALLE_THEME", "WALLE_STATE_LOG", "XDG_STATE_HOME"):
     os.environ.pop(name, None)
 os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
