@@ -53,5 +53,6 @@ In this order:
 2. Read the code it touches and `docs/decisions/`.
 3. Plan the change, its tests, its docs (manual, README, `?` screen) and whether it needs a decision record: the path chosen and the options turned down.
 4. Write the tests first, then build until they pass, with one `uv run pytest` at the end.
-5. Check it end to end with `sh scripts/e2e start`, then `wait`, `keys` and `screen`: this clone's walle on a throwaway tmux server, never on the `walle` server in use. Say what the screen showed.
-6. Clean up with `sh scripts/e2e stop`, and remove anything else the work left.
+5. Have a sceptical reviewer read the change: a new agent on this session's model (no `model` override, never a smaller one), given only the issue and `git diff`, not your plan or reasoning. It looks for bugs, broken rules from this file, missing tests or docs, and what breaks on someone else's setup, each with `file:line` and how it fails, and no style nits. Check each finding in the code, fix the real ones (with a test where one fits), and say which you dropped and why.
+6. Check it end to end with `sh scripts/e2e start`, then `wait`, `keys` and `screen`: this clone's walle on a throwaway tmux server, never on the `walle` server in use. Say what the screen showed.
+7. Clean up with `sh scripts/e2e stop`, and remove anything else the work left.
