@@ -1,5 +1,9 @@
+import curses
+import re
+
 import pytest
 
+from walle import tui
 from walle.tui import HELP, HELP_COLUMN, LABEL, context_role, ends_role, flow, help_rows, status_look
 
 
@@ -74,3 +78,99 @@ def test_help_rows_go_to_two_shorter_columns_of_whole_sections_when_two_fit():
     assert all(x < HELP_COLUMN for row in one for x, _, _ in row)
     assert len(two) < len(one) * 3 / 4
     assert pieces(two, "project") == pieces(one, "project")
+
+
+class Screen:
+    """A terminal that presses keys as soon as the list asks for one, and keeps what was drawn before each."""
+
+    def __init__(self, keys):
+        self.keys, self.shots, self.rows = list(keys), [], {}
+
+    def getmaxyx(self):
+        return 40, 160
+
+    def erase(self):
+        self.rows = {}
+
+    def addnstr(self, y, x, text, n, *attr):
+        row = self.rows.get(y, "").ljust(x)
+        self.rows[y] = row[:x] + text[:n] + row[x + len(text[:n]):]
+
+    def get_wch(self):
+        self.shots.append("\n".join(row for _, row in sorted(self.rows.items())))
+        return self.keys.pop(0)
+
+    def __getattr__(self, name):
+        return lambda *args: None
+
+
+@pytest.fixture
+def press(monkeypatch, tmp_path):
+    """Presses keys in the list outside tmux and returns, per !, the session it named and the row then selected. Issue
+    #1 has the sessions Bug one and Bug two in its worktree, #2 has Cat; Ant and Dog have no issue. All need you."""
+    def session(title, key=None):
+        folder = tmp_path / ".worktrees" / key if key else tmp_path
+        folder.mkdir(parents=True, exist_ok=True)
+        return {"id": title, "ref": f"claude:{title}", "title": title, "firstPrompt": title, "cwd": str(folder), "branch": None,
+                "project": "my-app", "worktree": key, "root": str(tmp_path), "worktreePath": str(folder) if key else None,
+                "startedAt": 0, "lastActivity": 0, "sizeBytes": 0, "messageCount": 1, "costUSD": None, "isLive": True,
+                "isCurrent": False, "status": "waiting", "waitingFor": "permission prompt", "turn": None, "paths": []}
+
+    sessions = [session("Ant"), session("Bug one", "GH-1"), session("Bug two", "GH-1"), session("Cat", "GH-2"), session("Dog")]
+    issues = [{"ref": f"github:me/my-app#{n}", "key": f"GH-{n}", "label": f"#{n}", "number": n, "title": title, "url": "",
+               "status": "open", "stage": "unstarted", "labels": [], "group": "g", "heading": "my-app", "note": "GitHub",
+               "root": str(tmp_path)} for n, title in ((1, "Fix login crash"), (2, "Dark mode"), (3, "Settings screen"))]
+    cache = {"sources": {"github:my-app": {"items": issues, "at": 0, "error": None}}}
+    for name, value in {"in_tmux": lambda: False, "all_sessions": lambda: sessions, "agents_error": lambda: None,
+                        "project_roots": lambda s: {"my-app": str(tmp_path)}, "listed_worktrees": lambda r: {},
+                        "load_cache": lambda: cache, "refresh_issues": lambda r, c: cache, "known_repos": lambda s: {},
+                        "team_roots": lambda r: {}, "git_state": lambda cwd: None, "detect": lambda: "dark"}.items():
+        monkeypatch.setattr(tui, name, value)
+    monkeypatch.setattr(curses, "curs_set", lambda n: None)
+    monkeypatch.setattr(curses, "has_colors", lambda: False)
+
+    def run(keys, without=()):
+        for s in sessions:
+            s["isLive"] = s["title"] not in without
+        screen = Screen(keys + "q")
+        monkeypatch.setattr(curses, "wrapper", lambda f: f(screen))
+        tui.tui()
+        out = []
+        for key, shot in zip(keys, screen.shots[1:]):
+            if key == "!":
+                named = re.search("“(.*)” needs you", shot)
+                row = next(line for line in shot.splitlines() if line.startswith(" ❯"))
+                out.append((named and named.group(1), re.search(r"#\d|my-app|[A-Z]\w+( one| two)?", row).group()))
+        return out
+    return run
+
+
+def test_bang_on_the_issues_tab_goes_down_the_issues_and_then_to_the_sessions_without_one(press):
+    assert press("\t!!!!!!") == [
+        ("Bug one", "#1"), ("Bug two", "#1"), ("Cat", "#2"), ("Ant", "#2"), ("Dog", "#2"), ("Bug one", "#1")]
+
+
+def test_bang_goes_on_from_a_session_without_an_issue_on_the_first_visit_to_the_issues_tab(press):
+    assert press("\t!!!", without=("Bug one", "Bug two", "Cat")) == [("Ant", "my-app"), ("Dog", "my-app"), ("Ant", "my-app")]
+
+
+def test_bang_goes_on_after_a_look_at_the_sessions_tab(press):
+    assert press("\tj!!!!\tkk\t!") == [
+        ("Cat", "#2"), ("Bug one", "#1"), ("Bug two", "#1"), ("Ant", "#1"), ("Dog", "#1")]
+
+
+def test_bang_starts_from_the_selected_issue_once_the_selection_moved(press):
+    assert press("\t!!!!k!") == [("Bug one", "#1"), ("Bug two", "#1"), ("Cat", "#2"), ("Ant", "#2"), ("Cat", "#2")]
+
+
+def test_bang_leaves_a_search_on_the_issues_tab_and_opens_a_hidden_issues_session_as_one_without_an_issue(press):
+    assert press("\t/login\n!!!!!") == [
+        ("Bug one", "#1"), ("Bug two", "#1"), ("Ant", "#1"), ("Dog", "#1"), ("Cat", "#1")]
+
+
+def test_bang_on_the_sessions_tab_goes_down_the_sessions(press):
+    assert press("!!!") == [("Ant", "Ant"), ("Dog", "Dog"), ("Bug one", "Bug one")]
+
+
+def test_bang_on_the_issues_tab_says_so_only_when_no_session_needs_you(press):
+    assert press("\t!", without=("Ant", "Bug one", "Bug two", "Cat", "Dog")) == [(None, "my-app")]

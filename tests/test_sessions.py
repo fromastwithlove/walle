@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from walle import sessions
-from walle.sessions import mark_of, next_needing, note_marks, shown_since
+from walle.sessions import mark_of, next_needing, next_on_issues, note_marks, session_to_open, shown_since
 
 
 def agents(monkeypatch, code, out="", err=""):
@@ -105,6 +105,69 @@ def test_next_needing_finds_a_lone_bang_again_from_its_own_row():
 
 def test_next_needing_finds_nothing_when_no_session_needs_you():
     assert next_needing(ROWS, {"claude:a": "✻", "claude:b": "●"}, "claude:a") is None
+
+
+# The Issues tab above ROWS: #1 has the sessions b and c in its worktree, #2 has d; a is in no issue's worktree.
+SCREEN = [("group:my-app", []), ("issue:1", ["claude:b", "claude:c"]), ("issue:3", []), ("issue:2", ["claude:d"])]
+
+
+def presses(count, screen, needing, selected, last=None):
+    """What pressing ! count times opens: (session, issue it selects), as the list does it."""
+    marks, opened = {f"claude:{x}": "!" for x in needing}, []
+    for _ in range(count):
+        found, issue, last = next_on_issues(screen, ROWS, marks, selected, last)
+        selected = issue or selected
+        opened.append((found["ref"][-1], issue and issue[-1]))
+    return opened
+
+
+@pytest.mark.parametrize("selected, order", [
+    (None, "bcda"), ("group:my-app", "bcda"), ("issue:1", "dbca"), ("issue:3", "dbca"), ("issue:2", "bcda"),
+    ("issue:gone", "bcda"),
+])
+def test_next_on_issues_goes_down_the_issues_from_the_row_then_to_sessions_without_one_then_starts_over(selected, order):
+    assert "".join(ref for ref, _ in presses(8, SCREEN, "abcd", selected)) == order * 2
+
+
+def test_next_on_issues_selects_the_issue_of_the_session_and_none_for_a_session_without_one():
+    assert presses(4, SCREEN, "abcd", None) == [("b", "1"), ("c", "1"), ("d", "2"), ("a", None)]
+
+
+def test_next_on_issues_reaches_every_session_without_an_issue_in_the_order_of_the_sessions_tab():
+    assert presses(5, [("issue:2", ["claude:d"])], "abcd", "issue:2") == [
+        ("d", "2"), ("a", None), ("b", None), ("c", None), ("d", "2")]
+    assert presses(5, [], "abcd", None) == [(x, None) for x in "abcda"]
+
+
+def test_next_on_issues_goes_on_from_the_last_session_opened_once_that_one_is_answered():
+    _, _, last = next_on_issues(SCREEN, ROWS, {"claude:b": "!", "claude:c": "!"}, None)
+    assert presses(2, SCREEN, "ac", "issue:1", last) == [("c", "1"), ("a", None)]
+
+
+def test_next_on_issues_starts_from_the_selected_row_when_the_last_session_opened_is_gone():
+    assert presses(1, SCREEN, "abd", "issue:1", ("issue:2", "claude:gone")) == [("d", "2")]
+
+
+def test_next_on_issues_opens_a_session_once_when_two_rows_have_it():
+    screen = [("issue:1", ["claude:b"]), ("issue:2", ["claude:b"])]
+    assert presses(3, screen, "ab", None) == [("b", "1"), ("a", None), ("b", "1")]
+
+
+def test_next_on_issues_finds_nothing_only_when_no_session_needs_you():
+    assert next_on_issues(SCREEN, ROWS, {"claude:a": "●"}, "issue:1") == (None, None, None)
+    assert presses(1, SCREEN, "a", "issue:1") == [("a", None)]
+
+
+@pytest.mark.parametrize("marks, ref", [
+    ({"claude:b": "●", "claude:c": "!"}, "claude:c"), ({"claude:b": "✻", "claude:c": "●"}, "claude:b"),
+    ({"claude:c": "✻"}, "claude:c"), ({}, "claude:a"),
+])
+def test_session_to_open_prefers_one_that_needs_you_then_a_running_one_then_the_latest(marks, ref):
+    assert session_to_open([{"ref": f"claude:{x}"} for x in "abc"], marks)["ref"] == ref
+
+
+def test_session_to_open_finds_none_without_sessions():
+    assert session_to_open([], {}) is None
 
 
 @pytest.mark.parametrize("mark, entered, ms", [

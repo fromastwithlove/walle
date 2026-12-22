@@ -15,7 +15,7 @@ from . import statelog
 from .common import HOME, WalleError, age, size
 from .sessions import (
     SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
-    next_needing, note_marks, project_roots, session_state, shown_since, tree
+    next_needing, next_on_issues, note_marks, project_roots, session_state, session_to_open, shown_since, tree
 )
 from .issues import (
     REFRESH as ISSUES_REFRESH, branch_type, known_repos, load_cache, refresh as refresh_issues, remember_team,
@@ -53,7 +53,7 @@ HELP = [
         ("↑ ↓  j k", "move"),
         ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
         ("n", "new Claude in that folder"),
-        ("!", "next session that needs you, on the right; again, the one after; from issues too"),
+        ("!", "next session that needs you, on the right; again, the one after"),
         ("t", "new worktree in that repo: ticket or name, then its branch; Claude in it"),
         ("s", "shell in that folder: cd anywhere, then run claude"),
         ("x", "close a running session"),
@@ -83,6 +83,7 @@ HELP = [
     ("Issues", "issues", [
         ("⏎  o", "its worktree; else the new-worktree form, filled in from the issue"),
         ("n", "Claude in its repo, no worktree"),
+        ("!", "next issue whose session needs you, on the right; then the sessions without an issue"),
         ("p", "start it in another repo, for this issue only"),
         ("b", "open it in the browser"),
         ("r", "look for issues now"),
@@ -298,7 +299,8 @@ def tui():
 
     view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
             "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "issue_roots": {}, "fetching": False,
-            "issues_due": 0}
+            "issues_due": 0,
+            "jumped": (None, None)}  # on the Issues tab: the row ! left selected, and where its round is
     palette = {}
     tmux_mode = in_tmux()
     prefix = prefix_label()
@@ -409,11 +411,15 @@ def tui():
                 return str(Path(found[0]).parent.parent)
         return i.get("root") or view["teams"].get((i.get("team") or "").upper())
 
-    def issue_session(i):
-        """The issue's worktree folder, and the session to open there: a running one, else the latest."""
+    def issue_sessions(i):
+        """The issue's worktree folder and the sessions there."""
         folder = worktree_of(i, issue_root(i))
-        mine = [s for s in view["all"] if folder and s.get("worktreePath") == folder]
-        return folder, next((s for s in mine if s["isLive"]), mine[0] if mine else None)
+        return folder, [s for s in view["all"] if folder and s.get("worktreePath") == folder]
+
+    def issue_session(i):
+        """The issue's worktree folder, and the session to open there."""
+        folder, mine = issue_sessions(i)
+        return folder, session_to_open(mine, {s["ref"]: mark_of(state_for(s), True) for s in mine if s["isLive"]})
 
     tails = {}
 
@@ -897,6 +903,8 @@ def tui():
                     # After tab, the rows are still the other tab's; switch_tab already put back this tab's selection.
                     if items and view["items_tab"] == view["tab"]:
                         view["selref"] = items[min(view["sel"], len(items) - 1)]["ref"]
+                        if view["tab"] == "issues" and view["selref"] != view["jumped"][0]:
+                            view["jumped"] = (None, None)
                 except SystemExit:
                     raise
                 except Exception:
@@ -1038,21 +1046,26 @@ def tui():
             start_issue(stdscr, p["issue"], p["here"])
 
     def jump_to_needing(items):
-        """!: open the next session marked ! after the selected one on the right, and select it."""
+        """!: open the next session marked ! after the selected row on the right, and select it, or its issue."""
         issues_tab = view["tab"] == "issues"
         with lock:
             rows = tree(view["all"], view.get("roots", {}), view.get("worktrees", {}))
             marks = {s["ref"]: mark_of(state_for(s), True) for s in view["all"] if s["isLive"] and not s["isCurrent"]}
-        after = view["selrefs"].get("sessions") if issues_tab else view.get("selref")
-        found = next_needing(rows, marks, after)
+            if issues_tab:
+                # On the first visit the first row is selected, but selref isn't set yet.
+                selected = items[view["sel"]]["ref"] if items else None
+                screen = [(x["ref"], [s["ref"] for s in issue_sessions(x)[1]] if x["row"] == "issue" else []) for x in items]
+                found, issue, last = next_on_issues(screen, rows, marks, selected, view["jumped"][1])
+            else:
+                found = next_needing(rows, marks, view.get("selref"))
         if not found:
             view["msg"] = "No session needs you."
             return
-        if issues_tab and not tmux_mode:
-            switch_tab()
-            issues_tab = False
         if issues_tab:
             view["selrefs"]["sessions"] = found["ref"]
+            if issue:
+                view["selref"], view["sel"] = issue, [x["ref"] for x in items].index(issue)
+            view["jumped"] = (issue or selected, last)
         else:
             if found["ref"] not in {x["ref"] for x in items}:
                 view["query"] = ""

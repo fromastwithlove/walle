@@ -1,0 +1,9 @@
+# ! on the Issues tab goes by the issues
+
+**Context**: On the Issues tab, `!` went by the order of the Sessions tab and left the selection where it was (0003), so you couldn't see which issue the opened session belongs to, or where the next `!` goes. The selection alone can't say where to go on: a session without an issue has no row there, and an issue can have several sessions.
+
+**Decision**: On the Issues tab, `!` opens the session of the first issue marked `!` below the selected row, going round to that row, and selects the issue; an issue's sessions come one after the other. Then come the sessions that need you without an issue on screen, in the order of the Sessions tab, with the selection left alone. walle remembers the last session opened and the row the round began at, until the selection moves. An issue shows `!` when any of its sessions needs you, and `⏎` opens that one. This replaces what 0003 says about the Issues tab; the Sessions tab stays as it is.
+
+**Why**: A place that's kept until you move is how VS Code goes through problems: it starts at the cursor, keeps its own index, and forgets it once the cursor leaves. Without it, `!` would find the same issue again and never reach the sessions without one. Going on from the session open on the right was turned down: opening another one with `⏎` would move the place too, with nothing on the tab showing it. A search that hides the issue isn't cleared, unlike on the Sessions tab: the order is that of the rows on screen, and clearing it halfway would change the round. Outside tmux, `!` stays on this tab rather than switching to the sessions, so it does the same everywhere.
+
+**Consequences**: Each `!` reaches every session that needs you before it starts over, with or without issues, from Linear or GitHub, and headings between the rows (#51) don't matter. For a session without an issue, only the pane on the right, or outside tmux the message, shows which one it is.

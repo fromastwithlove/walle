@@ -308,7 +308,7 @@ open the next session marked
 on the right and select it: the first one below the selected row, going round
 to the top, so pressing it again goes on to the one after; a search that hides
 it is cleared.
-It works on the Issues tab too, from the row selected on the sessions one.
+On the Issues tab it goes by the issues instead.
 Outside tmux it only selects the session, which runs elsewhere
 .It t
 a new worktree in that repo, with Claude in it; see
@@ -351,6 +351,17 @@ the issue's worktree, or a new one; see
 .Sx ISSUES
 .It n
 Claude in the issue's repo, without a worktree, asked to read the issue
+.It \&!
+open the session of the next issue marked
+.Sq \&!
+on the right and select the issue: the first one below the selected row, going
+round to the top.
+After the issues come the sessions that need you without an issue in the list,
+also when a search hides it; they open too, and the selection stays.
+Pressing it again goes on until it has reached every session that needs you,
+then starts over; moving the selection starts from there.
+Outside tmux it only selects the issue and names the session, which runs
+elsewhere
 .It p
 start the issue in another repo, for this issue only; the picker marks the
 current one
@@ -578,7 +589,9 @@ exists in its repo, like
 .Pa .worktrees/APP-123
 or
 .Pa .worktrees/GH-12 ;
-the marks of a session running there show too.
+the marks of a session running there show too,
+.Sq \&!
+when any of them needs you.
 .Pp
 Each issue starts with its priority, for Linear, and its status:
 .Pp
@@ -619,7 +632,8 @@ or
 .Ql ✕ 2m
 in red with the reason when the check since then failed.
 .Pp
-⏎ on an issue opens that worktree's session, or a new Claude there.
+⏎ on an issue opens that worktree's session, or a new Claude there; with
+several sessions, one that needs you, else a running one, else the latest.
 Without a worktree it opens the form of
 .Sx WORKTREES ,
 filled in: the key and the first words of the title, the type

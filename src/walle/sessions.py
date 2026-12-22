@@ -296,6 +296,30 @@ def next_needing(rows, marks, after=None):
     return next((r for r in rows[at + 1:] + rows[:at + 1] if r["row"] == "session" and marks.get(r["ref"]) == "!"), None)
 
 
+def next_on_issues(screen, rows, marks, selected, last=None):
+    """The session ! opens on the Issues tab, the issue it belongs to (None without one on screen), and the last to pass
+    the next time. screen is (ref, its sessions' refs) per row of the tab, rows the Sessions tab's, selected a row's ref.
+    A round is the issues below the row it began at, round to that row, then the sessions without an issue."""
+    sessions = [r for r in rows if r["row"] == "session"]
+    start, at = last if last and last[1] in {r["ref"] for r in sessions} else (selected, None)
+    issue_of = {}
+    for issue, refs in screen:
+        for ref in refs:
+            issue_of.setdefault(ref, issue)
+    order = [ref for ref, _ in screen]
+    below = order.index(start) + 1 if start in order else 0
+    rank = {ref: n for n, ref in enumerate(order[below:] + order[:below])}
+    found = next_needing(sorted(sessions, key=lambda r: rank.get(issue_of.get(r["ref"]), len(rank))), marks, at)
+    return (found, issue_of.get(found["ref"]), (start, found["ref"])) if found else (None, None, None)
+
+
+def session_to_open(sessions, marks):
+    """Which of an issue's sessions, the latest first, its row stands for: one that needs you, else a running one (marks
+    has the running ones' marks by ref), else the latest."""
+    return next((s for s in sessions if marks.get(s["ref"]) == "!"),
+                next((s for s in sessions if s["ref"] in marks), sessions[0] if sessions else None))
+
+
 def shown_since(s, mark, entered):
     """When a row's time counts from (epoch ms): for ! and ● the moment the session got that mark, where the list saw
     it; else, and until then, Claude's last write to the transcript."""
