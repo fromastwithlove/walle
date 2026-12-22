@@ -13,3 +13,11 @@ sh scripts/e2e     # start, check and stop this clone's walle on a throwaway tmu
 - Plans are [GitHub issues](https://github.com/fromastwithlove/walle/issues): enhancements, bugs, and [upstream](https://github.com/fromastwithlove/walle/issues?q=is%3Aissue%20state%3Aopen%20label%3Aupstream) ones for Claude Code problems walle works around. The next release's milestone comes first, then `Later`.
 
 A release: run the Release workflow in the Actions tab and pick patch, minor or major. It commits the version to `main` first, then tests and tags that commit, so pushing to `main` meanwhile is fine. When its tests fail, fix them and run it again: it releases the same version.
+
+`main` only takes pull requests, so the workflow pushes its version commit with a deploy key ([why](docs/decisions/0012-a-deploy-key-pushes-the-version-commit.md)). To set it up, or to replace the key:
+
+1. Make a key pair without a passphrase, outside the clone so it can't be committed: `ssh-keygen -t ed25519 -N "" -C "walle release" -f "$(mktemp -d)/release_key"`. It prints where the files are.
+2. Settings → Deploy keys: add `release_key.pub` with "Allow write access".
+3. Settings → Environments: make `release`, or open it if a run already made it. Limit its deployment branches to `main` first, then add `release_key` as its secret `RELEASE_KEY`.
+4. Settings → Rules → Rulesets → `main`: add "Deploy keys" to the bypass list, set to always allow.
+5. Delete both files, and the old deploy key if there was one.
