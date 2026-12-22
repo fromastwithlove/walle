@@ -166,7 +166,7 @@ def press(monkeypatch, tmp_path):
     def run(keys, without=()):
         for s in sessions:
             s["isLive"] = s["title"] not in without
-        screen = Screen(keys + "q")
+        screen = Screen([*keys, "q"])
         monkeypatch.setattr(curses, "wrapper", lambda f: f(screen))
         tui.tui()
         run.shots = screen.shots
@@ -177,6 +177,7 @@ def press(monkeypatch, tmp_path):
                 row = next(line for line in shot.splitlines() if line.startswith(" ❯"))
                 out.append((named and named.group(1), re.search(r"#\d|my-app|[A-Z]\w+( one| two)?", row).group()))
         return out
+    run.issues = issues
     return run
 
 
@@ -217,3 +218,137 @@ def test_the_worktree_of_a_done_issue_says_so_on_its_row_and_below_the_list_once
     assert ["⑂", "GH-1"] in rows and ["❯", "⑂", "GH-2", "done"] in rows
     assert any(row[:2] == ["GH-2", "done"] for row in rows)
     assert not any(row[:2] == ["GH-2", "done"] for row in [line.split() for line in press.shots[0].splitlines()])
+
+
+def plan(press, *milestones):
+    """Puts the fixture's issues in these milestones, None for none."""
+    for issue, title in zip(press.issues, milestones):
+        if title:
+            issue.update(milestone=title, due=None, plan={
+                "url": f"https://github.com/me/my-app/milestone/{title}", "about": f"What {title} is for", "open": 2, "closed": 1})
+
+
+def listed(shot):
+    """The rows of the Issues tab on screen: a heading's name or an issue's number, ❯ before the selected one."""
+    found = []
+    for line in shot.splitlines()[1:]:
+        if line.startswith("─"):
+            break
+        name = re.match(r" [❯ ].{1,9}?(#\d|my-app|[▾▸] (?:No milestone|\S+))", line)
+        if name:
+            found.append(("❯" if line.startswith(" ❯") else "") + name.group(1))
+    return found
+
+
+UNPLANNED = ("Ant", "Bug one", "Bug two", "Cat", "Dog")  # `without` all of them: no session needs you
+
+
+def test_a_milestone_heading_shows_its_progress_and_below_the_list_what_it_is_for(press):
+    plan(press, "1.2", "Later", None)
+    press("\tj", without=UNPLANNED)
+    shot = press.shots[-1]
+    assert listed(shot) == ["my-app", "❯▾ 1.2", "#1", "▸ Later", "▾ No milestone", "#3"]
+    assert "▾ 1.2  1 of 3 done" in shot and "Issues 3" in shot
+    assert "What 1.2 is for" in shot and "https://github.com/me/my-app/milestone/1.2" in shot
+
+
+def test_a_repo_without_milestones_looks_as_before(press):
+    press("\t", without=UNPLANNED)
+    assert listed(press.shots[-1]) == ["❯my-app", "#1", "#2", "#3"]
+
+
+@pytest.mark.parametrize("keys, rows", [
+    ("j\n", ["my-app", "❯▸ 1.2", "▸ Later", "▾ No milestone", "#3"]),
+    ("jo", ["my-app", "❯▸ 1.2", "▸ Later", "▾ No milestone", "#3"]),
+    ("j\n\n", ["my-app", "❯▾ 1.2", "#1", "▸ Later", "▾ No milestone", "#3"]),
+    (["j", "j", curses.KEY_LEFT], ["my-app", "❯▾ 1.2", "#1", "▸ Later", "▾ No milestone", "#3"]),
+    (["j", "j", curses.KEY_LEFT, curses.KEY_LEFT], ["my-app", "❯▸ 1.2", "▸ Later", "▾ No milestone", "#3"]),
+    (["j", *[curses.KEY_LEFT] * 3], ["❯my-app", "▸ 1.2", "▸ Later", "▾ No milestone", "#3"]),
+    (["j", "j", "j", curses.KEY_RIGHT, curses.KEY_RIGHT], ["my-app", "▾ 1.2", "#1", "❯▾ Later", "#2", "▾ No milestone", "#3"]),
+])
+def test_enter_and_the_arrows_fold_a_milestone(press, keys, rows):
+    plan(press, "1.2", "Later", None)
+    press(["\t", *keys], without=UNPLANNED)
+    assert listed(press.shots[-1]) == rows
+
+
+def test_a_fold_stays_after_a_look_at_the_sessions_and_a_search_shows_every_match(press):
+    plan(press, "1.2", "Later", None)
+    press("\tj\n\t\t", without=UNPLANNED)
+    assert listed(press.shots[-1]) == ["my-app", "❯▸ 1.2", "▸ Later", "▾ No milestone", "#3"]
+    press("\t/dark\nj\n", without=UNPLANNED)
+    assert listed(press.shots[-1]) == ["my-app", "❯▾ Later", "#2"]
+    assert "esc clears it" in press.shots[-1]
+
+
+def test_bang_unfolds_the_milestone_of_the_issue_it_selects(press):
+    plan(press, "1.2", "Later", None)
+    assert press("\t!!!!") == [("Bug one", "#1"), ("Bug two", "#1"), ("Cat", "#2"), ("Ant", "#2")]
+    assert "▾ Later" in press.shots[-1]
+
+
+def test_a_folded_milestone_shows_that_a_session_of_its_issues_needs_you(press):
+    def later(shot):
+        return next(line for line in shot.splitlines() if " Later" in line)
+
+    plan(press, "1.2", "Later", None)
+    press("\t")
+    assert later(press.shots[-1]).startswith("   ! ▸ Later")
+    press("\t", without=("Cat",))
+    assert later(press.shots[-1]).startswith("     ▸ Later")
+    press(["\t", "j", "j", "j", curses.KEY_RIGHT])
+    assert later(press.shots[-1]).startswith(" ❯   ▾ Later")
+
+
+def test_b_on_a_milestone_opens_it_and_on_another_heading_asks_for_an_issue(press, monkeypatch):
+    opened, run = [], tui.subprocess.run
+    monkeypatch.setattr(tui.subprocess, "run", lambda argv, **kw: opened.append(argv) if argv[0] == "open" else run(argv, **kw))
+    plan(press, "1.2", "Later", None)
+    press("\tbjbjjjb", without=UNPLANNED)
+    assert opened == [["open", "https://github.com/me/my-app/milestone/1.2"]]
+    assert "Pick an issue." in press.shots[-1]
+
+
+def fetched_before(monkeypatch, key, change):
+    """Calls change once, right before the list gets key: a fetch that ends after the list was last drawn."""
+    read, left = Screen.get_wch, [change]
+
+    def get_wch(screen):
+        got = read(screen)
+        if got == key and left:
+            left.pop()()
+        return got
+    monkeypatch.setattr(Screen, "get_wch", get_wch)
+
+
+def test_bang_selects_an_issue_fetched_since_the_list_was_drawn(press, monkeypatch):
+    plan(press, "1.2", "Later", None)
+    new = press.issues.pop(0)
+    fetched_before(monkeypatch, "!", lambda: press.issues.insert(0, new))
+    assert press("\t!!") == [("Bug one", "#1"), ("Bug two", "#1")]
+
+
+def test_the_milestone_of_the_selected_issue_stays_unfolded_when_another_comes_first(press, monkeypatch):
+    plan(press, "1.2", "Later", None)
+    sooner = {**press.issues[0], "ref": "github:me/my-app#4", "key": "GH-4", "label": "#4", "milestone": "1.1",
+              "plan": {**press.issues[0]["plan"], "url": "https://github.com/me/my-app/milestone/1.1"}}
+    fetched_before(monkeypatch, "x", lambda: press.issues.insert(0, sooner))
+    press("\tjjx", without=UNPLANNED)
+    assert listed(press.shots[-1]) == ["my-app", "▾ 1.1", "#4", "▾ 1.2", "❯#1", "▸ Later", "▾ No milestone", "#3"]
+
+
+def test_scrolling_up_to_an_issue_shows_its_milestone_and_repo_above_it(press, monkeypatch):
+    plan(press, "1.2", "1.2", "1.2")
+    press.issues += [{**press.issues[2], "ref": f"github:me/my-app#{n}", "key": f"GH-{n}", "label": f"#{n}"} for n in range(4, 10)]
+    monkeypatch.setattr(Screen, "getmaxyx", lambda screen: (14, 160))
+    press("\tG!")
+    assert "my-app" not in listed(press.shots[-2]) and listed(press.shots[-2])[-1] == "❯#9"
+    assert listed(press.shots[-1])[:3] == ["my-app", "▾ 1.2", "❯#1"]
+
+
+def test_titles_stay_in_their_column_when_a_fold_hides_the_longest_number(press):
+    plan(press, "1.2", "Later", None)
+    press.issues[0]["label"] = "#100"
+    press("\tj\n", without=UNPLANNED)
+    before, after = (next(line for line in shot.splitlines() if "Settings screen" in line) for shot in press.shots[-2:])
+    assert before.index("Settings") == after.index("Settings")

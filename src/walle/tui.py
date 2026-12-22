@@ -19,7 +19,7 @@ from .sessions import (
     next_needing, next_on_issues, note_marks, project_roots, session_state, session_to_open, shown_since, tree
 )
 from .issues import (
-    REFRESH as ISSUES_REFRESH, branch_type, done_issue, known_repos, load_cache, refresh as refresh_issues, remember_team,
+    REFRESH as ISSUES_REFRESH, branch_type, done_issue, known_repos, load_cache, progress, refresh as refresh_issues, remember_team,
     rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
 from .theme import DATA, Questions, chosen, detect, next_key, theme_of
@@ -84,11 +84,12 @@ HELP = [
         ("↻", "times Claude compacted the context, in yellow: it has lost detail"),
     ]),
     ("Issues", "issues", [
-        ("⏎  o", "its worktree; else the new-worktree form, filled in from the issue"),
+        ("⏎  o", "its worktree; else the new-worktree form, filled in from the issue; on a milestone, fold or unfold it"),
+        ("← →", "fold, unfold a milestone; ← on an issue goes to its heading"),
         ("n", "Claude in its repo, no worktree"),
         ("!", "next issue whose session needs you, on the right; then the sessions without an issue"),
         ("p", "start it in another repo, for this issue only"),
-        ("b", "open it in the browser"),
+        ("b", "open it, or the milestone, in the browser"),
         ("r", "look for issues now"),
     ]),
     ("Issue marks", "issues", [
@@ -96,6 +97,7 @@ HELP = [
         ("◐ ○ ◌", "started, to do, backlog; yellow, green review, blue testing, red blocked"),
         ("⇈ ↑ = ↓", "priority: urgent, high, medium, low"),
         ("⑂ my-app", "the repo of the issue's worktree; green until it exists, ? until picked"),
+        ("▾ ▸", "a milestone with its issues shown, folded; ! before it: a session of a folded issue needs you"),
         ("⚑ 0.3", "a GitHub issue's open milestone and when it's due; issues go by it, due soonest first"),
         ("◷ 4d ago", "the issue's last update"),
         ("✓ 2m ✕ 2m", "a heading's issues checked 2 minutes ago; ✕ the check since then failed"),
@@ -332,7 +334,7 @@ def tui():
 
     view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
             "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "issue_roots": {}, "fetching": False,
-            "issues_due": 0,
+            "issues_due": 0, "folds": {},
             "jumped": (None, None)}  # on the Issues tab: the row ! left selected, and where its round is
     palette = {}
     tmux_mode = in_tmux()
@@ -535,12 +537,19 @@ def tui():
 
     def shown():
         if view["tab"] == "issues":
-            return issue_rows(view["issues"], view["query"])
+            return issue_rows(view["issues"], view["query"], view["folds"])
         q = view["query"].lower()
         sessions = [s for s in view["all"]
                     if (not q or q in " ".join(str(s.get(k) or "") for k in ("title", "project", "cwd", "branch", "firstPrompt")).lower())]
         listed = {p: [(n, f) for n, f in wts if not q or q in n.lower()] for p, wts in view.get("worktrees", {}).items()}
         return tree(sessions, view.get("roots", {}), listed)
+
+    def unfold_for(ref, items):
+        """Unfold the milestone in items that hides the issue ref; True when one did."""
+        fold = next((x["ref"] for x in items if x.get("folded") and any(i["ref"] == ref for i in x["issues"])), None)
+        if fold:
+            view["folds"][fold] = False
+        return bool(fold)
 
     git_cache, git_busy = {}, set()
 
@@ -602,9 +611,9 @@ def tui():
                 return text[start:start + room]
         return text[:room - 1] + "…"
 
-    def issue_details(cur, C, spread):
+    def issue_details(cur, C, spread, room):
         """Below the Issues tab: a line each for an issue's status, priority and milestone, its repo, its last update; when a
-        heading was checked."""
+        heading was checked; what a milestone is for and its link."""
         if cur["row"] == "heading":
             error = [(cur["error"], C["error"], False)] if cur.get("error") else []
             if view["fetching"]:
@@ -614,6 +623,9 @@ def tui():
             else:
                 when = []
             return spread(error, when) if error or when else []
+        if cur["row"] == "milestone":
+            about = textwrap.wrap(cur["about"] or "", room, max_lines=3, placeholder="…")
+            return [[(line, C["soft"])] for line in about] + flow([(cur["url"] or "", C["muted"], False)], room, 2)
         icon, role = status_look(cur)
         status = [(f"{icon} ", C[role]), (cur["status"], C["soft"])]
         if cur.get("priority") in PRIORITIES:
@@ -643,7 +655,7 @@ def tui():
         shown_ref = next((ref for ref, pane in view.get("pane_of", {}).items() if beside and pane == beside), None)
         # Header: the search line while typing; else the tabs with their counts, and a kept search on the row below
         issues_tab = view["tab"] == "issues"
-        count = sum(1 for x in items if x["row"] in ("session", "issue"))
+        count = sum(len(x["issues"]) if x.get("folded") else x["row"] in ("session", "issue") for x in items)
         cursor = None
         if view["typing"] is not None:
             stdscr.addnstr(0, 1, "/ ", 2, C["accent"])
@@ -718,7 +730,7 @@ def tui():
             view["marquee"] = (cur and cur["ref"], time.time())
         view["wake"] = float("inf")
         if cur and issues_tab:
-            details += issue_details(cur, C, spread)
+            details += issue_details(cur, C, spread, max(1, w - 2))
         elif cur:
             g, checking = git_for(cur["cwd"])
             gap = ("  ", C["rule"], True)
@@ -778,11 +790,14 @@ def tui():
         body_h = max(1, bottom - 2 - body_top - len(details) - len(notes))
         at = view["sel"]
         if at < view["top"]:
-            view["top"] = max(0, at - 1 if at > 0 and items[at - 1]["row"] in ("project", "heading") else at)
+            top = at
+            for above in (("milestone",), ("project", "heading")):
+                top -= top > 0 and items[top - 1]["row"] in above
+            view["top"] = max(top, at - body_h + 1)
         elif at >= view["top"] + body_h:
             view["top"] = at - body_h + 1
         widths = {}
-        for x in items:
+        for x in (i for x in items for i in (x["issues"] if x.get("folded") else [x])):
             if x["row"] == "issue":
                 widths[x["group"]] = max(widths.get(x["group"], 0), len(x["label"]))
         if picking:
@@ -798,6 +813,8 @@ def tui():
                 if root == now and 3 + width + 2 + 9 <= w - 1:
                     stdscr.addnstr(y, 3 + width + 2, "⑂", 1, C["tag"] if worktree_of(issue, root) else C["success"])
                     stdscr.addnstr(y, 3 + width + 4, "current", 7, C["muted"])
+        needing = {s["worktreePath"] for s in view["all"] if issues_tab and s["isLive"] and s.get("worktreePath")
+                   and mark_of(state_for(s), True) == "!"}
         for row, s in enumerate([] if picking else items[view["top"]:view["top"] + body_h]):
             y = body_top + row
             selected = view["top"] + row == view["sel"]
@@ -812,6 +829,19 @@ def tui():
                     if text and x + len(text) <= w - 1:
                         stdscr.addnstr(y, x, text, len(text), attr)
                         x += len(text)
+                continue
+            if s["row"] == "milestone":
+                if s["folded"] and needing and any(worktree_of(i, issue_root(i)) in needing for i in s["issues"]):
+                    stdscr.addnstr(y, 3, "!", 1, C["badge"])
+                stdscr.addnstr(y, 5, "▸" if s["folded"] else "▾", 1, C["muted"])
+                title = fit(s["title"], w - 8, selected)
+                stdscr.addnstr(y, 7, title, w - 8, C["project"])
+                x = 7 + len(title)
+                for text, attr in ((until(s["due"], "", "overdue") if s.get("due") else "", C[ends_role(s.get("due"), "error")]),
+                                   (progress(s), C["muted"])):
+                    if text and x + 2 + len(text) <= w - 1:
+                        stdscr.addnstr(y, x + 2, text, len(text), attr)
+                        x += 2 + len(text)
                 continue
             if s["row"] == "issue":
                 folder, sess = issue_session(s)
@@ -1041,11 +1071,29 @@ def tui():
         else:
             open_form(stdscr, root, {"name": worktree_name(issue), "type": branch_type(issue, branch_types(root)), "prompt": prompt})
 
-    def issue_key(stdscr, ch, cur):
+    def fold_key(ch, cur, items):
+        """⏎, ← and → on a milestone; ← on an issue or a folded milestone goes to its heading."""
+        folded = cur.get("folded")
+        if ch == curses.KEY_LEFT and folded is not False:
+            above = ("milestone", "heading") if cur["row"] == "issue" else ("heading",) if folded else ()
+            view["sel"] = next((n for n in range(view["sel"] - 1, -1, -1) if items[n]["row"] in above), view["sel"])
+        elif cur["row"] == "milestone" and not (ch == curses.KEY_RIGHT and not folded):
+            if view["query"]:
+                view["msg"] = "A search shows every match; esc clears it."
+            else:
+                view["folds"][cur["ref"]] = not folded
+
+    def issue_key(stdscr, ch, cur, items):
         """A key on the Issues tab other than moving and searching."""
         if ch == "r":
             view["msg"] = "Looking for issues…"
             fetch_issues(force=True)
+        elif ch in (curses.KEY_LEFT, curses.KEY_RIGHT) or ch in ("\n", "\r", curses.KEY_ENTER, "o") and cur and cur["row"] == "milestone":
+            if cur:
+                fold_key(ch, cur, items)
+        elif ch == "b" and cur and cur["row"] == "milestone" and cur["url"]:
+            subprocess.run(["open", cur["url"]])
+            view["msg"] = f"Opened {cur['title']} in the browser."
         elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n", "b", "p"):
             if not cur or cur["row"] != "issue":
                 view["msg"] = "Pick an issue."
@@ -1099,7 +1147,10 @@ def tui():
             if issues_tab:
                 # On the first visit the first row is selected, but selref isn't set yet.
                 selected = items[view["sel"]]["ref"] if items else None
-                screen = [(x["ref"], [s["ref"] for s in issue_sessions(x)[1]] if x["row"] == "issue" else []) for x in items]
+                # A fetch can swap in other issues at any moment, so the rows all come from these.
+                issues = view["issues"]
+                every = issue_rows(issues, view["query"])
+                screen = [(x["ref"], [s["ref"] for s in issue_sessions(x)[1]] if x["row"] == "issue" else []) for x in every]
                 found, issue, last = next_on_issues(screen, rows, marks, selected, view["jumped"][1])
             else:
                 found = next_needing(rows, marks, view.get("selref"))
@@ -1109,6 +1160,8 @@ def tui():
         if issues_tab:
             view["selrefs"]["sessions"] = found["ref"]
             if issue:
+                unfold_for(issue, issue_rows(issues, view["query"], view["folds"]))
+                items = view["items"] = issue_rows(issues, view["query"], view["folds"])
                 view["selref"], view["sel"] = issue, [x["ref"] for x in items].index(issue)
             view["jumped"] = (issue or selected, last)
         else:
@@ -1135,6 +1188,9 @@ def tui():
             check_popup()
             with lock:
                 items = shown()
+                # After a fetch another milestone can come first, which would fold the one you're in.
+                if view["tab"] == "issues" and unfold_for(view.get("selref"), items):
+                    items = shown()
                 view["items"], view["items_tab"] = items, view["tab"]
                 refs = [x["ref"] for x in items]
                 ticket, ref, msg = view.get("want") or (None, None, None)
@@ -1205,8 +1261,9 @@ def tui():
                 return
             if ch == "\t":
                 return switch_tab()
-            if view["tab"] == "issues" and not (ch in NAV or isinstance(ch, int) and ch not in (curses.KEY_ENTER, curses.KEY_BACKSPACE, curses.KEY_DC)):
-                return issue_key(stdscr, ch, cur)
+            if view["tab"] == "issues" and not (ch in NAV or isinstance(ch, int) and ch not in (
+                    curses.KEY_ENTER, curses.KEY_BACKSPACE, curses.KEY_DC, curses.KEY_LEFT, curses.KEY_RIGHT)):
+                return issue_key(stdscr, ch, cur, items)
             if ch == "\x1b" and view["query"]:
                 view["query"], view["sel"], view["top"] = "", 0, 0
             elif ch == "!":
