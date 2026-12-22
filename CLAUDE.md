@@ -61,6 +61,9 @@ walle runs all day beside Claude and heavy builds, so it has to be fast, light a
 - Plans are GitHub issues, with no roadmap file (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
   - The title is a plain sentence about the outcome, with no prefix: walle builds the worktree name from it.
   - What to pick up next is the milestone: the next release's, named after its version (`0.2`), first, then `Later`. A new issue goes into one of them; `upstream` issues stay without.
+- `main` only takes pull requests. Once the user has OK'd opening one, see it through to the merge:
+  - Set it to auto-merge by rebase, so its commits land as they are; if its checks have already passed, merge it that way.
+  - Watch its checks in the background until it's merged. When one fails, read its log, fix the cause on the same branch and push. Never skip or weaken a test or a check to get it through.
 - The tmux features walle uses need tmux 3.3; check `tmux -V` before using anything newer.
 
 ## Working on an issue
