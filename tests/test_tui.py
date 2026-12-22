@@ -4,7 +4,9 @@ import re
 import pytest
 
 from walle import tui
-from walle.tui import HELP, HELP_COLUMN, LABEL, context_role, ends_role, flow, help_rows, status_look
+from walle.tui import (
+    HELP, HELP_COLUMN, LABEL, context_role, done_line, ends_role, flow, help_rows, status_look, worktree_badges
+)
 
 
 @pytest.mark.parametrize("status, stage, look", [
@@ -50,6 +52,37 @@ def test_flow_moves_a_part_that_does_not_fit_to_the_next_row_without_a_separator
 def test_ends_role_turns_orange_from_3_days_and_red_on_the_last_day(monkeypatch, left, role):
     monkeypatch.setattr("walle.tui.time.time", lambda: 1_000_000)
     assert ends_role((1_000_000 + left) * 1000, "error") == role
+
+
+CLEAN = {"branch": "GH-5", "gone": False, "conflicts": 0, "staged": 0, "modified": 0, "deleted": 0, "untracked": 0}
+DONE = {"word": "done", "at": (1_000_000 - 2 * 86400) * 1000}
+
+
+@pytest.mark.parametrize("git, done, badges", [
+    (None, None, []),
+    (None, DONE, ["done"]),
+    (CLEAN, DONE, ["done"]),
+    ({**CLEAN, "modified": 1, "untracked": 2}, DONE, ["done", "✎3"]),
+    ({**CLEAN, "gone": True, "merged": True}, None, ["merged"]),
+    ({**CLEAN, "gone": True, "merged": True}, DONE, ["merged"]),
+    ({**CLEAN, "gone": True, "merged": False}, DONE, ["done", "gone"]),
+    ({**CLEAN, "branch": "feature/GH-5-login"}, DONE, ["done", "feature/GH-5-login"]),
+])
+def test_worktree_badges_say_done_unless_merged_says_more(git, done, badges):
+    assert [text for text, _ in worktree_badges(git, "GH-5", done)] == badges
+
+
+@pytest.mark.parametrize("done, git, live, line", [
+    (DONE, CLEAN, False, "GH-5 done 2d ago  ⌫ removes the worktree"),
+    ({**DONE, "word": "canceled"}, CLEAN, False, "GH-5 canceled 2d ago  ⌫ removes the worktree"),
+    ({**DONE, "at": None}, CLEAN, False, "GH-5 done  ⌫ removes the worktree"),
+    (DONE, {**CLEAN, "untracked": 1}, False, "GH-5 done 2d ago"),
+    (DONE, CLEAN, True, "GH-5 done 2d ago"),
+    (DONE, None, False, "GH-5 done 2d ago"),
+])
+def test_done_line_offers_to_remove_the_worktree_only_when_clean_would(monkeypatch, done, git, live, line):
+    monkeypatch.setattr("walle.common.time.time", lambda: 1_000_000)
+    assert "".join(text for text, _, _ in done_line("GH-5", done, git, live)) == line
 
 
 def pieces(rows, role):
@@ -120,7 +153,8 @@ def press(monkeypatch, tmp_path):
     issues = [{"ref": f"github:me/my-app#{n}", "key": f"GH-{n}", "label": f"#{n}", "number": n, "title": title, "url": "",
                "status": "open", "stage": "unstarted", "labels": [], "group": "g", "heading": "my-app", "note": "GitHub",
                "root": str(tmp_path)} for n, title in ((1, "Fix login crash"), (2, "Dark mode"), (3, "Settings screen"))]
-    cache = {"sources": {"github:my-app": {"items": issues, "at": 0, "error": None}}}
+    cache = {"sources": {"github:my-app": {"items": issues, "at": 0, "error": None},
+                         f"github:{tmp_path}": {"items": [], "at": 0, "error": None, "done": {"GH-2": DONE}}}}
     for name, value in {"in_tmux": lambda: False, "all_sessions": lambda: sessions, "agents_error": lambda: None,
                         "project_roots": lambda s: {"my-app": str(tmp_path)}, "listed_worktrees": lambda r: {},
                         "load_cache": lambda: cache, "refresh_issues": lambda r, c: cache, "known_repos": lambda s: {},
@@ -135,6 +169,7 @@ def press(monkeypatch, tmp_path):
         screen = Screen(keys + "q")
         monkeypatch.setattr(curses, "wrapper", lambda f: f(screen))
         tui.tui()
+        run.shots = screen.shots
         out = []
         for key, shot in zip(keys, screen.shots[1:]):
             if key == "!":
@@ -174,3 +209,11 @@ def test_bang_on_the_sessions_tab_goes_down_the_sessions(press):
 
 def test_bang_on_the_issues_tab_says_so_only_when_no_session_needs_you(press):
     assert press("\t!", without=("Ant", "Bug one", "Bug two", "Cat", "Dog")) == [(None, "my-app")]
+
+
+def test_the_worktree_of_a_done_issue_says_so_on_its_row_and_below_the_list_once_selected(press):
+    press("jjjjjj", without=("Ant", "Bug one", "Bug two", "Cat", "Dog"))
+    rows = [line.split() for line in press.shots[-1].splitlines()]
+    assert ["⑂", "GH-1"] in rows and ["❯", "⑂", "GH-2", "done"] in rows
+    assert any(row[:2] == ["GH-2", "done"] for row in rows)
+    assert not any(row[:2] == ["GH-2", "done"] for row in [line.split() for line in press.shots[0].splitlines()])

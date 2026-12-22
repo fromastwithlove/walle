@@ -12,16 +12,25 @@ import urllib.request
 from pathlib import Path
 
 from .common import HOME, iso_ms
-from .sessions import claude_folders, project_roots
+from .sessions import claude_folders, listed_worktrees, project_roots
 from .worktrees import MINOR_WORDS, repo_root
 
 CACHE = HOME / ".cache" / "walle" / "issues.json"
 LINEAR_KEY = "walle-linear"  # keychain item (service) holding a Linear personal API key
 REFRESH = 300
 TIMEOUT = 15
-LINEAR_QUERY = """{ viewer { assignedIssues(first: 100, filter: {cycle: {isActive: {eq: true}},
+# The issues the worktrees are named after come in the same request, archived ones too: Linear archives what's finished.
+LINEAR_QUERY = """query($named: IssueFilter, $any: Boolean!) { viewer { assignedIssues(first: 100, filter: {cycle: {isActive: {eq: true}},
   state: {type: {nin: ["completed", "canceled"]}}}) { nodes { identifier title url updatedAt priority state { name type }
-  labels { nodes { name } } team { key } cycle { number endsAt } } } } }"""
+  labels { nodes { name } } team { key } cycle { number endsAt } } } }
+  issues(first: 250, includeArchived: true, filter: $named) @include(if: $any) {
+  nodes { identifier completedAt canceledAt state { type } } } }"""
+# Stands in for GET /user, which would only give the login.
+GITHUB_QUERY = """query($owner: String!, $name: String!) { viewer { login } repository(owner: $owner, name: $name) { id %s } }"""
+LINEAR_ENDED = {"completed": "done", "canceled": "canceled", "duplicate": "canceled"}
+GITHUB_ENDED = {"NOT_PLANNED": "closed", "DUPLICATE": "closed"}
+# A worktree's name when it's an issue's key; the digits stay within GraphQL's 32-bit Int.
+ISSUE_KEY = re.compile(r"([A-Z][A-Z0-9_]*)-([1-9]\d{0,8})")
 STAGES = {"started": 0, "unstarted": 1, "backlog": 2, "triage": 3}
 GITHUB_REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 GITHUB_PAGES = 5
@@ -30,6 +39,10 @@ NEXT_PAGE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 class SourceError(Exception):
     pass
+
+
+class Refused(SourceError):
+    """A credential that doesn't do; the next one may."""
 
 
 def http_json(url, headers, body=None, pages=1):
@@ -70,9 +83,20 @@ def keychain(service):
 
 # ---------- Linear ----------
 
-def linear_issues(key):
+def numbers_by_prefix(names):
+    """{"APP": [1, 2]} for the names that are issue keys."""
+    out = {}
+    for m in filter(None, map(ISSUE_KEY.fullmatch, sorted(names))):
+        out.setdefault(m.group(1), []).append(int(m.group(2)))
+    return out
+
+
+def linear_issues(key, names=()):
+    """Your issues in the active cycle, and how those that worktrees are named after ended: key -> {"word", "at"}."""
+    named = [{"team": {"key": {"eq": team}}, "number": {"in": numbers}} for team, numbers in numbers_by_prefix(names).items()]
+    asked = {"query": LINEAR_QUERY, "variables": {"any": bool(named), "named": {"or": named} if named else None}}
     try:
-        d = http_json("https://api.linear.app/graphql", {"Authorization": key}, {"query": LINEAR_QUERY})
+        d = http_json("https://api.linear.app/graphql", {"Authorization": key}, asked)
     except urllib.error.HTTPError as e:
         raise SourceError("the Linear key was refused" if e.code in (400, 401, 403) else f"Linear answered {e.code}")
     if d.get("errors"):
@@ -87,8 +111,10 @@ def linear_issues(key):
             "group": f"linear:{team}:{cycle.get('number')}", "heading": team,
             "note": f"Cycle {cycle.get('number')}", "ends": iso_ms(cycle.get("endsAt")),
         })
+    done = {n["identifier"]: {"word": LINEAR_ENDED[n["state"]["type"]], "at": iso_ms(n["completedAt"] or n["canceledAt"])}
+            for n in (d["data"].get("issues") or {}).get("nodes", []) if n["state"]["type"] in LINEAR_ENDED}
     # Linear's priority: 1 urgent … 4 low, 0 none, which goes last.
-    return sorted(out, key=lambda i: (i["group"], STAGES.get(i["stage"], 9), i["priority"] or 5, -(i["updated"] or 0)))
+    return sorted(out, key=lambda i: (i["group"], STAGES.get(i["stage"], 9), i["priority"] or 5, -(i["updated"] or 0))), done
 
 
 def team_roots(roots):
@@ -151,9 +177,27 @@ def milestone_order(issue):
     return (0 if due else 1, due or 0, m.get("number") or 0)
 
 
-def github_issues(root):
-    """Open issues of root's GitHub repo: all of them when your account owns it, else those assigned to you.
-    None when it isn't on GitHub or there's no credential for it."""
+def github_login(owner, name, headers, numbers):
+    """Your login, and how the repo's issues with these numbers ended: key -> {"word", "at"}. A number that isn't an
+    issue comes back null, with an error beside the data."""
+    asked = " ".join(f"i{n}: issue(number: {n}) {{ state stateReason closedAt }}" for n in numbers)
+    d = http_json("https://api.github.com/graphql", headers,
+                  {"query": GITHUB_QUERY % asked, "variables": {"owner": owner, "name": name}})
+    data = d.get("data") or {}
+    if not data.get("viewer"):
+        raise Refused("GitHub: " + str((d.get("errors") or [{}])[0].get("message", "error"))[:80])
+    # An app's token: no issue is assigned to it, so its list would be empty.
+    if data["viewer"]["login"].endswith("[bot]"):
+        raise Refused("GitHub: the credential belongs to an app, not to you")
+    found = {n: (data.get("repository") or {}).get(f"i{n}") for n in numbers}
+    return data["viewer"]["login"], {
+        f"GH-{n}": {"word": GITHUB_ENDED.get(i["stateReason"], "done"), "at": iso_ms(i["closedAt"])}
+        for n, i in found.items() if i and i["state"] == "CLOSED"}
+
+
+def github_issues(root, names=()):
+    """Open issues of root's GitHub repo: all of them when your account owns it, else those assigned to you; and how
+    those that worktrees are named after ended. None when it isn't on GitHub or there's no credential for it."""
     repo = github_repo(root)
     if not repo:
         return None
@@ -162,15 +206,18 @@ def github_issues(root):
     for token in github_tokens(owner, name):
         h = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         try:
-            login = http_json("https://api.github.com/user", h)["login"]
+            login, done = github_login(owner, name, h, numbers_by_prefix(names).get("GH", []))
             mine = "" if login.lower() == owner.lower() else f"&assignee={login}"
             found = http_json(f"https://api.github.com/repos/{owner}/{name}/issues?state=open&per_page=100{mine}", h,
                               pages=GITHUB_PAGES)
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 404):
-                refused = e.code
+                refused = Refused(f"GitHub refused the credentials ({e.code})")
                 continue
             raise SourceError(f"GitHub answered {e.code}")
+        except Refused as e:
+            refused = e
+            continue
         found = sorted((i for i in found if "pull_request" not in i), key=lambda i: (milestone_order(i), i["number"]))
         return [{
             "ref": f"github:{owner}/{name}#{i['number']}", "key": f"GH-{i['number']}", "label": f"#{i['number']}",
@@ -178,9 +225,9 @@ def github_issues(root):
             "labels": [x["name"] for x in i.get("labels", [])], "updated": iso_ms(i["updated_at"]),
             "group": f"github:{root}", "heading": os.path.basename(root), "note": "GitHub", "root": root,
             **({"milestone": plain(m["title"]), "due": iso_ms(m.get("due_on"))} if (m := open_milestone(i)) else {}),
-        } for i in found]
+        } for i in found], done
     if refused:
-        raise SourceError(f"GitHub refused the credentials ({refused})")
+        raise refused
     return None
 
 
@@ -207,28 +254,30 @@ def save_cache(cache):
 
 
 def attempt(fetch, before):
-    """A source's fresh items, or on an error the ones from before with why."""
+    """A source's fresh items and done issues, or on an error the ones from before with why."""
     try:
-        items = fetch()
+        got = fetch()
     except SourceError as e:
         error = str(e)
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
         error = "offline"
     else:
-        return None if items is None else {"items": items, "at": int(time.time() * 1000), "error": None}
+        return None if got is None else {"items": got[0], "done": got[1], "at": int(time.time() * 1000), "error": None}
     return {**(before or {"items": [], "at": None}), "error": error}
 
 
 def refresh(roots, cache):
     """Fetch every source again; roots is project -> repo folder. Returns the new cache, saved."""
     old, sources = cache.get("sources", {}), {}
+    listed = listed_worktrees({root: root for root in roots.values()})
+    names = {root: [name for name, _ in found] for root, found in listed.items()}
     key = keychain(LINEAR_KEY)
     if key:
-        got = attempt(lambda: linear_issues(key), old.get("linear"))
+        got = attempt(lambda: linear_issues(key, {n for found in names.values() for n in found}), old.get("linear"))
         if got:
             sources["linear"] = got
     for root in sorted(set(roots.values())):
-        got = attempt(lambda: github_issues(root), old.get(f"github:{root}"))
+        got = attempt(lambda: github_issues(root, names.get(root, [])), old.get(f"github:{root}"))
         if got:
             sources[f"github:{root}"] = got
     cache = {"sources": sources}
@@ -261,6 +310,14 @@ def rows(cache, query=""):
 def worktree_of(issue, root):
     folder = Path(root) / ".worktrees" / issue["key"] if root else None
     return str(folder) if folder and folder.is_dir() else None
+
+
+def done_issue(cache, name, root):
+    """How the issue a worktree in root is named after ended, {"word", "at"}, or None while it's open or not known."""
+    sources = cache.get("sources", {})
+    # GH-5 is that repo's issue 5, and only a Linear team's where the repo has no GitHub issues.
+    own = sources.get(f"github:{root}") if name.startswith("GH-") else None
+    return ((own or sources.get("linear") or {}).get("done") or {}).get(name)
 
 
 def branch_type(issue, types):

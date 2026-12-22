@@ -18,7 +18,7 @@ from .sessions import (
     next_needing, next_on_issues, note_marks, project_roots, session_state, session_to_open, shown_since, tree
 )
 from .issues import (
-    REFRESH as ISSUES_REFRESH, branch_type, known_repos, load_cache, refresh as refresh_issues, remember_team,
+    REFRESH as ISSUES_REFRESH, branch_type, done_issue, known_repos, load_cache, refresh as refresh_issues, remember_team,
     rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
 from .theme import DATA, detect
@@ -75,6 +75,7 @@ HELP = [
         ("↑ ↓", "git: commits to push, to pull"),
         ("+ ✎ ✘ ?", "files staged, modified, deleted, untracked"),
         ("✖", "conflicts; none of these: no local changes"),
+        ("done", "its issue is done or closed: ⌫ removes the worktree; merged shows instead when both are true"),
         ("merged", "its remote branch is deleted and its work is in the default branch: ⌫ removes the worktree"),
         ("gone", "its remote branch is deleted, but its work isn't in the default branch"),
         ("42k ctx", "context: yellow from halfway to Claude's auto-compact, orange from three quarters"),
@@ -210,6 +211,36 @@ def context_role(tokens, share, model):
     if share is None:
         share = tokens / (1_000_000 if (model or "").endswith("[1m]") else 200_000)
     return "costly" if share >= 0.75 else "cost" if share >= 0.5 else "muted"
+
+
+def changed_files(git):
+    return sum(git[k] for k in ("conflicts", "staged", "modified", "deleted", "untracked"))
+
+
+def worktree_badges(git, name, done):
+    """The (text, colour role) marks after a worktree's name; merged stands in for done, as it also says the branch is
+    safe to delete, while gone doesn't."""
+    out = []
+    if done and not (git and git.get("merged")):
+        out.append(("done", "done"))
+    if git:
+        if changed_files(git):
+            out.append((f"✎{changed_files(git)}", "dirty"))
+        if git["gone"]:
+            out.append(("merged", "success") if git.get("merged") else ("gone", "tag"))
+        if git["branch"] and git["branch"] != name:
+            out.append((git["branch"], "muted"))
+    return out
+
+
+def done_line(name, done, git, live):
+    """Below the list, how a worktree's issue ended, as parts for flow; ⌫ only where removing it wouldn't be refused."""
+    out = [(f"{name} ", "muted", False), (done["word"], "done" if done["word"] == "done" else "muted", False)]
+    if done.get("at"):
+        out.append((f" {ago(done['at'])}", "muted", False))
+    if git and not changed_files(git) and not live:
+        out += [("  ", "rule", True), ("⌫ removes the worktree", "label", False)]
+    return out
 
 
 LABEL = "label"
@@ -712,6 +743,10 @@ def tui():
                 extra = [(f"${usd:.2f}", C["costly"] if usd >= 10 else C["cost"] if usd >= 1 else C["muted"], False)] if usd else []
             room = max(1, w - 2)
             details += flow(folder_line(cur), room, 3) + flow(branch + changes, room, 2) + spread(lead, extra)
+            done = done_issue(view["issues"], cur["title"], cur["root"]) if cur["row"] == "worktree" else None
+            if done:
+                live = any(x["isLive"] or x["isCurrent"] for x in view["all"] if x.get("worktreePath") == cur["cwd"])
+                details += flow([(text, C[role], kind) for text, role, kind in done_line(cur["title"], done, g, live)], room, 2)
         import textwrap
         if view["msg"] != view.get("msg_shown"):
             view["msg_shown"], view["msg_at"] = view["msg"], time.time()
@@ -789,19 +824,12 @@ def tui():
                 name = fit(s["title"], w - 8, selected)
                 stdscr.addnstr(y, 5, "⑂ ", 2, C["tag"])
                 stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"] if s["count"] else C["muted"])
-                x, badges = 7 + len(name), []
-                if g:
-                    dirty = sum(g[k] for k in ("conflicts", "staged", "modified", "deleted", "untracked"))
-                    if dirty:
-                        badges.append((f"  ✎{dirty}", C["dirty"]))
-                    if g["gone"]:
-                        badges.append(("  merged", C["success"]) if g.get("merged") else ("  gone", C["tag"]))
-                if g and g["branch"] and g["branch"] != name:
-                    badges.append(("  " + g["branch"], C["muted"]))
-                for text, attr in badges:
+                x = 7 + len(name)
+                for text, role in worktree_badges(g, s["title"], done_issue(view["issues"], s["title"], s["root"])):
+                    text = "  " + text
                     if x + len(text) > w - 1:
                         break
-                    stdscr.addnstr(y, x, text, len(text), attr)
+                    stdscr.addnstr(y, x, text, len(text), C[role])
                     x += len(text)
                 continue
             pad = 2 * s.get("depth", 0)

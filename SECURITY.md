@@ -10,6 +10,7 @@ walle runs on your Mac and talks to no server of its own.
 
 - **Linear:** a personal API key from the macOS keychain (item `walle-linear`). Add it yourself with `security add-generic-password -U -s walle-linear -a "$USER" -w`, so it never lands in your shell history or a dotfile. walle only reads with it.
 - **GitHub:** the credential git already uses for a repo's remote (`git credential fill`, never prompting), else `gh auth token`. walle only reads issues with it.
+- To mark worktrees whose issue is done, the names of worktrees that look like an issue key (`APP-123`) go to Linear, and the numbers of those like `GH-12` to GitHub, each only when you use it.
 - Tokens stay in memory: walle never writes them to disk, logs or tmux, and sends each only to its own service (`api.linear.app`, `api.github.com`).
 - **Cache:** the issues list is kept in `~/.cache/walle/issues.json`, readable only by you. Delete it any time; walle fetches again.
 - Claude Code's own session files are read in place, under `~/.claude`.

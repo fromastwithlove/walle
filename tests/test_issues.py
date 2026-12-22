@@ -20,13 +20,31 @@ def github_issue(n, pr=False):
     return {**issue, "pull_request": {}} if pr else issue
 
 
+class Calls(list):
+    """The requests made as (url, headers, pages), and the body of each."""
+
+    def __init__(self):
+        super().__init__()
+        self.bodies = []
+
+
+DONE = {"word": "done", "at": issues.iso_ms("2026-12-02T10:00:00Z")}
+GRAPHQL = "https://api.github.com/graphql"
+
+
+def viewer(login, **found):
+    """GitHub's GraphQL answer: who you are, and the issues asked for by number (i5=...)."""
+    return {"data": {"viewer": {"login": login}, "repository": found}}
+
+
 @pytest.fixture
 def http(monkeypatch):
     """http_json answering from `answers` (url prefix -> value or exception), recording each request."""
-    answers, calls = {}, []
+    answers, calls = {}, Calls()
 
     def fake(url, headers, body=None, pages=1):
         calls.append((url, headers, pages))
+        calls.bodies.append(body)
         hit = next(v for k, v in answers.items() if url.startswith(k))
         if isinstance(hit, Exception):
             raise hit
@@ -45,7 +63,7 @@ def test_linear_issues_go_in_progress_first_then_newest(http):
     answers["https://api.linear.app"] = {"data": {"viewer": {"assignedIssues": {"nodes": [
         linear_node("APP-1"), linear_node("APP-2", updated="2026-12-03T10:00:00Z"),
         linear_node("APP-3", "In Progress", "started")]}}}}
-    found = issues.linear_issues("key")
+    found = issues.linear_issues("key")[0]
     assert [i["key"] for i in found] == ["APP-3", "APP-2", "APP-1"]
     assert (found[0]["team"], found[0]["note"]) == ("APP", "Cycle 3")
 
@@ -55,7 +73,7 @@ def test_linear_issues_of_a_stage_go_by_priority_then_none_last(http):
     answers["https://api.linear.app"] = {"data": {"viewer": {"assignedIssues": {"nodes": [
         linear_node("APP-1", updated="2026-12-03T10:00:00Z"), linear_node("APP-2", priority=4),
         linear_node("APP-3", priority=1), linear_node("APP-4", "In Progress", "started", priority=4)]}}}}
-    found = issues.linear_issues("key")
+    found = issues.linear_issues("key")[0]
     assert [(i["key"], i["priority"]) for i in found] == [("APP-4", 4), ("APP-3", 1), ("APP-2", 4), ("APP-1", 0)]
 
 
@@ -70,9 +88,9 @@ def test_github_lists_all_issues_of_your_own_repo_and_only_yours_elsewhere(http,
     git(repo, "remote", "set-url", "origin", "git@github.com:me/app.git")
     monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
     answers, calls = http
-    answers["https://api.github.com/user"] = {"login": login}
+    answers[GRAPHQL] = viewer(login)
     answers["https://api.github.com/repos/me/app/issues"] = [github_issue(2), github_issue(1), github_issue(3, pr=True)]
-    found = issues.github_issues(str(repo))
+    found, _ = issues.github_issues(str(repo))
     assert [(i["key"], i["label"]) for i in found] == [("GH-1", "#1"), ("GH-2", "#2")]
     assert query in calls[-1][0] and (login == "someone") == ("assignee" in calls[-1][0])
     assert calls[-1][2] == issues.GITHUB_PAGES and calls[-1][1]["X-GitHub-Api-Version"] == "2022-11-28"
@@ -82,7 +100,7 @@ def test_github_issues_go_by_open_milestone_due_soonest_then_undated_oldest_then
     git(repo, "remote", "set-url", "origin", "git@github.com:me/app.git")
     monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
     answers, _ = http
-    answers["https://api.github.com/user"] = {"login": "me"}
+    answers[GRAPHQL] = viewer("me")
 
     def milestone(number, due=None, state="open"):
         return {"number": number, "title": f"M{number}", "state": state, "due_on": due}
@@ -91,7 +109,7 @@ def test_github_issues_go_by_open_milestone_due_soonest_then_undated_oldest_then
     soon, sooner, done = milestone(3, "2027-02-01T08:00:00Z"), milestone(4, "2027-01-01T08:00:00Z"), milestone(5, state="closed")
     found = [(1, None), (2, older), (3, soon), (4, newer), (5, sooner), (6, done), (7, sooner), (8, older)]
     answers["https://api.github.com/repos/me/app/issues"] = [{**github_issue(n), "milestone": m} for n, m in found]
-    got = issues.github_issues(str(repo))
+    got, _ = issues.github_issues(str(repo))
     assert [i["number"] for i in got] == [5, 7, 3, 2, 8, 4, 1, 6]
     assert (got[0]["milestone"], got[0]["due"]) == ("M4", issues.iso_ms("2027-01-01T08:00:00Z"))
     assert got[3]["milestone"] == "M1" and got[3]["due"] is None
@@ -145,11 +163,26 @@ def test_github_tries_the_next_credential_when_one_is_refused(http, monkeypatch,
         calls.append(headers["Authorization"])
         if headers["Authorization"] == "Bearer work":
             raise refused(404)
-        return {"login": "me"} if url.endswith("/user") else [github_issue(1)]
+        return viewer("me") if url == GRAPHQL else [github_issue(1)]
 
     monkeypatch.setattr(issues, "http_json", user)
-    assert [i["key"] for i in issues.github_issues(str(repo))] == ["GH-1"]
+    assert [i["key"] for i in issues.github_issues(str(repo))[0]] == ["GH-1"]
     assert calls[0] == "Bearer work" and calls[-1] == "Bearer personal"
+
+
+@pytest.mark.parametrize("answer, error", [
+    ({"data": None, "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}, "API rate limit exceeded"),
+    (viewer("helper[bot]"), "belongs to an app"),
+])
+def test_github_tries_the_next_credential_when_one_gives_no_login_of_yours(monkeypatch, repo, answer, error):
+    git(repo, "remote", "set-url", "origin", "https://github.com/me/app.git")
+    monkeypatch.setattr(issues, "http_json", lambda url, headers, body=None, pages=1: [github_issue(1)] if url != GRAPHQL else (
+        answer if headers["Authorization"] == "Bearer first" else viewer("me")))
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["first", "second"]))
+    assert [i["key"] for i in issues.github_issues(str(repo))[0]] == ["GH-1"]
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["first"]))
+    with pytest.raises(issues.SourceError, match=error):
+        issues.github_issues(str(repo))
 
 
 def test_github_is_left_out_without_a_github_remote_or_credentials(monkeypatch, repo):
@@ -184,18 +217,19 @@ def test_claude_folders_are_none_when_its_file_looks_unexpected(monkeypatch, tmp
 
 def test_a_failed_refresh_keeps_the_cached_issues_with_the_error(monkeypatch):
     monkeypatch.setattr(issues, "keychain", lambda service: "key")
-    monkeypatch.setattr(issues, "linear_issues", lambda key: [{"key": "APP-1"}])
+    monkeypatch.setattr(issues, "linear_issues", lambda key, names: ([{"key": "APP-1"}], {"APP-2": DONE}))
     first = issues.refresh({}, {"sources": {}})
     assert first["sources"]["linear"]["items"] == [{"key": "APP-1"}] and issues.load_cache() == first
     assert issues.CACHE.stat().st_mode & 0o077 == 0
 
-    def offline(key):
+    def offline(key, names):
         raise urllib.error.URLError("no network")
 
     monkeypatch.setattr(issues, "linear_issues", offline)
     second = issues.refresh({}, first)["sources"]["linear"]
     assert second["items"] == [{"key": "APP-1"}] and second["at"] == first["sources"]["linear"]["at"]
     assert second["error"] == "offline"
+    assert second["done"] == {"APP-2": DONE}
 
 
 def test_linear_is_left_out_without_a_key(monkeypatch):
@@ -209,7 +243,7 @@ def test_rows_put_linear_first_and_search_keys_titles_and_labels(http):
         "github:/r/app": {"items": [{**github_issue(5), "key": "GH-5", "label": "#5", "title": "Fix login", "status": "open",
                                      "labels": [], "group": "github:/r/app", "heading": "app", "note": "GitHub"}],
                           "at": 1, "error": None},
-        "linear": {"items": issues.linear_issues("key"), "at": 1, "error": None},
+        "linear": {"items": issues.linear_issues("key")[0], "at": 1, "error": None},
         "github:/r/gone": {"items": [], "at": None, "error": "offline"},
     }}
     assert [(r["row"], r.get("key") or r["title"]) for r in issues.rows(cache)] == [
@@ -243,3 +277,86 @@ def test_an_issue_has_a_worktree_once_its_folder_exists(repo):
 def test_a_github_issue_prompt_names_its_url_and_number():
     url = "https://github.com/me/app/issues/4"
     assert ticket_prompt(url, None, 4) == f"Read ticket {url} and sum up what it asks for. Don't change any code yet."
+
+
+def test_linear_says_how_and_when_the_issues_of_the_worktrees_ended(http):
+    def ended(key, kind, completed=None, canceled=None):
+        return {"identifier": key, "completedAt": completed, "canceledAt": canceled, "state": {"type": kind}}
+
+    when = "2026-12-02T10:00:00Z"
+    answers, calls = http
+    answers["https://api.linear.app"] = {"data": {"viewer": {"assignedIssues": {"nodes": [linear_node("APP-1")]}}, "issues": {"nodes": [
+        ended("APP-1", "started"), ended("APP-2", "completed", completed=when), ended("WEB-3", "canceled", canceled=when),
+        ended("WEB-4", "duplicate", canceled=when)]}}}
+    found, done = issues.linear_issues("key", ["APP-1", "APP-2", "WEB-3", "WEB-4", "try-parser", "APP-007", "app-2"])
+    assert [i["key"] for i in found] == ["APP-1"]
+    assert done == {"APP-2": DONE, "WEB-3": {**DONE, "word": "canceled"}, "WEB-4": {**DONE, "word": "canceled"}}
+    assert len(calls) == 1
+    assert calls.bodies[0]["variables"] == {"any": True, "named": {"or": [
+        {"team": {"key": {"eq": "APP"}}, "number": {"in": [1, 2]}}, {"team": {"key": {"eq": "WEB"}}, "number": {"in": [3, 4]}}]}}
+
+
+def test_linear_isnt_asked_about_worktrees_when_none_is_named_after_an_issue(http):
+    answers, calls = http
+    answers["https://api.linear.app"] = {"data": {"viewer": {"assignedIssues": {"nodes": []}}}}
+    assert issues.linear_issues("key", ["try-parser"]) == ([], {})
+    assert calls.bodies[0]["variables"] == {"any": False, "named": None}
+
+
+def test_github_says_how_and_when_the_issues_of_the_worktrees_ended_without_another_request(http, monkeypatch, repo):
+    git(repo, "remote", "set-url", "origin", "git@github.com:me/app.git")
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
+    when = "2026-12-02T10:00:00Z"
+    answers, calls = http
+    answers[GRAPHQL] = {**viewer(
+        "me", i1={"state": "OPEN", "stateReason": None, "closedAt": None},
+        i2={"state": "CLOSED", "stateReason": "COMPLETED", "closedAt": when},
+        i3={"state": "CLOSED", "stateReason": "NOT_PLANNED", "closedAt": when},
+        i4={"state": "CLOSED", "stateReason": None, "closedAt": when}, i9=None),
+        "errors": [{"type": "NOT_FOUND", "path": ["repository", "i9"], "message": "no issue 9"}]}
+    answers["https://api.github.com/repos/me/app/issues"] = [github_issue(1)]
+    found, done = issues.github_issues(str(repo), ["GH-1", "GH-2", "GH-3", "GH-4", "GH-9", "APP-5", "GH-99999999999"])
+    assert [i["key"] for i in found] == ["GH-1"]
+    assert done == {"GH-2": DONE, "GH-3": {**DONE, "word": "closed"}, "GH-4": DONE}
+    assert [url for url, _, _ in calls] == [GRAPHQL, calls[1][0]]
+    assert calls.bodies[0]["variables"] == {"owner": "me", "name": "app"}
+    assert [n for n in (1, 2, 3, 4, 5, 9) if f"issue(number: {n})" in calls.bodies[0]["query"]] == [1, 2, 3, 4, 9]
+    assert "99999999999" not in calls.bodies[0]["query"]
+
+
+def test_github_lists_the_issues_of_a_repo_graphql_doesnt_find(http, monkeypatch, repo):
+    git(repo, "remote", "set-url", "origin", "git@github.com:me/app.git")
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
+    answers, _ = http
+    answers[GRAPHQL] = {"data": {"viewer": {"login": "me"}, "repository": None}, "errors": [{"type": "NOT_FOUND", "message": "x"}]}
+    answers["https://api.github.com/repos/me/app/issues"] = [github_issue(1)]
+    found, done = issues.github_issues(str(repo), ["GH-2"])
+    assert [i["key"] for i in found] == ["GH-1"] and done == {}
+
+
+def test_refresh_asks_each_repo_for_its_own_worktrees_and_linear_for_all(monkeypatch, tmp_path):
+    asked = {}
+    for name in ("app/.worktrees/GH-1", "app/.worktrees/APP-2", "web/.worktrees/GH-7", "bare"):
+        (tmp_path / name).mkdir(parents=True)
+    monkeypatch.setattr(issues, "keychain", lambda service: "key")
+    monkeypatch.setattr(issues, "linear_issues", lambda key, names: asked.update(linear=sorted(names)) or ([], {}))
+    monkeypatch.setattr(issues, "github_issues", lambda root, names: asked.update({root: sorted(names)}) or ([], {"GH-1": DONE}))
+    roots = {name: str(tmp_path / name) for name in ("app", "web", "bare")}
+    sources = issues.refresh(roots, {"sources": {}})["sources"]
+    assert asked == {"linear": ["APP-2", "GH-1", "GH-7"], roots["app"]: ["APP-2", "GH-1"], roots["web"]: ["GH-7"], roots["bare"]: []}
+    assert sources[f"github:{roots['app']}"]["done"] == {"GH-1": DONE}
+
+
+def test_a_worktrees_issue_is_done_by_its_own_repo_or_linear():
+    linear, closed = {**DONE, "word": "canceled"}, {**DONE, "word": "closed"}
+    cache = {"sources": {"linear": {"items": [], "done": {"APP-1": DONE, "GH-5": linear}},
+                         "github:/r/app": {"items": [], "done": {"GH-5": closed}},
+                         "github:/r/web": {"items": [], "done": {}},
+                         "github:/r/old": {"items": []}}}
+    assert issues.done_issue(cache, "GH-5", "/r/app") == closed
+    assert issues.done_issue(cache, "GH-5", "/r/web") is None
+    assert issues.done_issue(cache, "GH-5", "/r/old") is None
+    assert issues.done_issue(cache, "GH-5", "/r/elsewhere") == linear
+    assert issues.done_issue(cache, "APP-1", "/r/web") == DONE
+    assert issues.done_issue(cache, "try-parser", "/r/app") is None
+    assert issues.done_issue({"sources": {}}, "APP-1", None) is None

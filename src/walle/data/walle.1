@@ -70,6 +70,12 @@ in green when its work is in the default branch of
 otherwise it shows
 .Sq gone ,
 and its branch may hold the only copy of its commits.
+A worktree named after an issue that is done or closed shows
+.Sq done ,
+unless it already shows
+.Sq merged ;
+see
+.Sx ISSUES .
 A running session shows what Claude is doing, and the tmux window names show
 the same marks:
 .Pp
@@ -210,7 +216,9 @@ trashes them.
 Fetch and print the issues the Issues tab shows, as described in
 .Sx ISSUES ;
 .Fl -json
-prints every source with its issues, when it was fetched and its error.
+prints every source with its issues, the finished issues of its worktrees
+.Pq Ql done ,
+when it was fetched and its error.
 .It Cm sessions
 The sessions list on its own, in this terminal.
 .It Cm sidebar
@@ -652,6 +660,40 @@ there forgets it.
 on an issue picks another repo for that issue only, then goes on as ⏎
 does;
 a Linear issue whose worktree exists in any repo walle knows goes there.
+.Pp
+Once an issue is finished, its worktree in the sessions list shows
+.Sq done :
+a hint that
+.Sq ⌫
+or
+.Cm clean
+can remove it.
+Nothing is removed by itself.
+With the worktree selected, a line below the list says how the issue ended and
+when, like
+.Ql APP-123 done 2d ago ;
+an issue can also be
+.Sq canceled
+in Linear (duplicates too), or
+.Sq closed
+on GitHub as not planned or a duplicate.
+.Ql ⌫ removes the worktree
+follows, unless
+.Cm clean
+would refuse because of uncommitted changes or a running session.
+When the branch is merged as well, the row keeps
+.Sq merged ,
+which also means the branch can go; next to
+.Sq gone ,
+.Sq done
+says nothing about the commits, and
+.Cm clean
+keeps the branch if they are nowhere else.
+This works for the worktrees in
+.Pa .worktrees
+of the repos walle knows, named exactly after a key, whoever the issue is
+assigned to; each fetch asks for them along with the issues above, so a mark can
+be as old as the last fetch.
 .Pp
 The list shows the issues from the last fetch at once, then fetches them again
 in the background every 5 minutes and on

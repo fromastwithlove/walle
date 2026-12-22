@@ -62,7 +62,7 @@ To uninstall, run `walle uninstall`: it lists what walle left (the workspace, it
 2. `t` and a ticket like `ABC-123`: walle finds or creates its branch, makes `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. Or press `tab` and `⏎` on one of your issues.
 3. Start another one the same way, and go do something else. When a Claude needs you, its name shows `!` in the status bar.
 4. `⇧→` to answer it, `⇧←` back to the list, `⏎` to open another session.
-5. Once the work is merged, `⌫` on the worktree removes it.
+5. Once the worktree shows `merged`, or `done` for its issue, `⌫` on it removes it.
 
 The Issues tab is optional: it lists your Linear cycle with a personal API key in the macOS keychain, and the open GitHub issues of the repos walle knows with git's credential for the repo, or `gh`. Without either it has nothing to show and asks for nothing. Setup in `walle help`; how tokens are kept in [SECURITY.md](SECURITY.md).
 
