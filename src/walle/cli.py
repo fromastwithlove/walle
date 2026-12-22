@@ -26,7 +26,6 @@ Trashed sessions go to the macOS Trash, so they can be restored from Finder.
 Keys, worktrees and settings: walle help.
 """
 
-import argparse
 import json
 import os
 import shlex
@@ -36,11 +35,11 @@ from pathlib import Path
 
 from .common import HOME, WalleError, parse_duration, sh_quote
 from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
-from .worktrees import cleanup_plan, create_worktree, do_cleanup, inside, parse_spec, repo_root, ticket_prompt
 from .workspace import (
     CLAUDE_MISSING, cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, reload_workspace, with_hooks
 )
-from .tui import tui
+
+# Every session runs `_statusline` again and again: what it does not need is imported where it is used.
 
 MANUAL = Path(__file__).resolve().parent / "data" / "walle.1"
 
@@ -48,6 +47,7 @@ MANUAL = Path(__file__).resolve().parent / "data" / "walle.1"
 def interactive():
     if not sys.stdout.isatty():
         return table(all_sessions())
+    from .tui import tui
     picked = tui()
     if not picked:
         return
@@ -84,6 +84,7 @@ def exec_claude(argv):
 
 
 def cmd_new(words, no_start, kind=None, branch=None):
+    from .worktrees import create_worktree, parse_spec, repo_root, ticket_prompt
     here = os.getcwd()
     if not words:
         if no_start:
@@ -131,6 +132,7 @@ def cmd_issues(as_json):
 
 
 def cmd_clean(target, yes):
+    from .worktrees import cleanup_plan, do_cleanup, inside, repo_root
     folder = target if os.path.isdir(target) and ("/" in target or target in (".", "..")) else None
     if not folder:
         root = repo_root(os.getcwd())
@@ -184,6 +186,7 @@ def main():
     if sys.argv[1] == "_statusline":
         # Claude's status line in walle's tmux (with_hooks passes it); not for typing.
         return cmd_statusline()
+    import argparse
     if sys.argv[1] == "_worktree":
         # The new-worktree popup the list opens; not for typing.
         wp = argparse.ArgumentParser(prog="walle _worktree")
