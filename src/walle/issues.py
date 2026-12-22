@@ -177,6 +177,12 @@ def milestone_order(issue):
     return (0 if due else 1, due or 0, m.get("number") or 0)
 
 
+def milestone_fields(m):
+    return {"milestone": plain(m["title"]) or f"Milestone {m['number']}", "due": iso_ms(m.get("due_on")),
+            "plan": {"url": m.get("html_url"), "about": plain(m.get("description")),
+                     "open": m.get("open_issues") or 0, "closed": m.get("closed_issues") or 0}}
+
+
 def github_login(owner, name, headers, numbers):
     """Your login, and how the repo's issues with these numbers ended: key -> {"word", "at"}. A number that isn't an
     issue comes back null, with an error beside the data."""
@@ -224,7 +230,7 @@ def github_issues(root, names=()):
             "number": i["number"], "title": plain(i["title"]), "url": i["html_url"], "status": "open", "stage": "unstarted",
             "labels": [x["name"] for x in i.get("labels", [])], "updated": iso_ms(i["updated_at"]),
             "group": f"github:{root}", "heading": os.path.basename(root), "note": "GitHub", "root": root,
-            **({"milestone": plain(m["title"]), "due": iso_ms(m.get("due_on"))} if (m := open_milestone(i)) else {}),
+            **(milestone_fields(m) if (m := open_milestone(i)) else {}),
         } for i in found], done
     if refused:
         raise refused
@@ -285,9 +291,40 @@ def refresh(roots, cache):
     return cache
 
 
-def rows(cache, query=""):
-    """The Issues tab: a heading per Linear cycle and GitHub repo, then its issues; a source that failed keeps its
-    heading even when empty, so the error shows."""
+def milestone_rows(gid, every, matching, folds):
+    """The matching issues of a group, under a heading per milestone if any of the group's issues is in one. folds says
+    by ref what you folded (True) or unfolded; the rest start folded but for the first and "No milestone". None: no folds."""
+    def key(i):
+        return (i.get("plan") or {}).get("url") or i.get("milestone")
+
+    keys, out = list(dict.fromkeys(map(key, every))), []
+    if not any(keys):
+        return [{**i, "row": "issue"} for i in matching]
+    for n, k in enumerate(keys):
+        mine = [{**i, "row": "issue"} for i in matching if key(i) == k]
+        if not mine:
+            continue
+        ref, plan = f"milestone:{gid}:{k or ''}", mine[0].get("plan") or {}
+        folded = folds is not None and folds.get(ref, n > 0 and k is not None)
+        out.append({"row": "milestone", "ref": ref, "title": mine[0].get("milestone") or "No milestone", "due": mine[0].get("due"),
+                    "url": plan.get("url"), "about": plan.get("about"), "open": plan.get("open"), "closed": plan.get("closed"),
+                    "folded": folded, "issues": mine})
+        out += [] if folded else mine
+    return out
+
+
+def progress(milestone):
+    """How far a milestone is, by GitHub's own counts, which include pull requests; without them, what a fold hides."""
+    done, left = milestone.get("closed") or 0, milestone.get("open") or 0
+    if done:
+        return f"{done} of {done + left} done"
+    left = left or (len(milestone["issues"]) if milestone["folded"] else 0)
+    return f"{left} open" if left else ""
+
+
+def rows(cache, query="", folds=None):
+    """The Issues tab: a heading per Linear cycle and GitHub repo, then its issues, by milestone where it has any; a
+    source that failed keeps its heading even when empty, so the error shows. A search shows what's folded too."""
     q, out = query.lower(), []
     order = sorted(cache.get("sources", {}).items(), key=lambda kv: (kv[0] != "linear", kv[0]))
     for sid, src in order:
@@ -303,7 +340,8 @@ def rows(cache, query=""):
             out.append({"row": "heading", "ref": f"group:{gid}", "title": first["heading"], "note": first["note"],
                         "ends": first.get("ends"), "error": src.get("error"),
                         "at": src.get("at"), "count": len(items)})
-            out += [{**i, "row": "issue"} for i in items]
+            every = [i for i in src.get("items", []) if i["group"] == gid]
+            out += milestone_rows(gid, every, items, None if q else folds)
     return out
 
 
@@ -345,5 +383,5 @@ def until(ms, word="ends", past="ended"):
         return past
     for unit, n in (("d", 86400), ("h", 3600)):
         if s >= n:
-            return f"{word} in {int(s // n)}{unit}"
-    return f"{word} today"
+            return f"{word} in {int(s // n)}{unit}".strip()
+    return f"{word} today".strip()

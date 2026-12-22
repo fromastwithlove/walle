@@ -107,7 +107,7 @@ def cmd_new(words, no_start, kind=None, branch=None):
 
 
 def cmd_issues(as_json):
-    from .issues import known_repos, load_cache, refresh, rows, until
+    from .issues import known_repos, load_cache, progress, refresh, rows, until
     cache = refresh(known_repos(all_sessions()), load_cache())
     if as_json:
         json.dump(cache["sources"], sys.stdout)
@@ -115,13 +115,19 @@ def cmd_issues(as_json):
     found = rows(cache)
     if not found:
         print("No issues: store a Linear key or use a repo with a GitHub remote (walle help, ISSUES).")
+    pad = "  "
     for r in found:
         if r["row"] == "heading":
+            pad = "  "
             ends = f"  {until(r['ends'])}" if r.get("ends") else ""
             error = f"  ({r['error']})" if r.get("error") else ""
             print(f"\n\033[1m{r['title']}\033[0m  {r['note']}{ends}{error}")
+        elif r["row"] == "milestone":
+            pad = "    "
+            due = until(r["due"], "", "overdue") if r.get("due") else ""
+            print("  " + "  ".join(filter(None, [f"\033[1m{r['title']}\033[0m", due, progress(r)])))
         else:
-            print(f"  {r['label']:<12} {r['status'][:12]:<12} {r['title'][:70]}")
+            print(f"{pad}{r['label']:<12} {r['status'][:12]:<12} {r['title'][:70]}")
 
 
 def cmd_clean(target, yes):

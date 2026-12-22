@@ -356,14 +356,19 @@ the arrows and the page keys scroll it, any other key goes back
 .Bl -tag -width "space" -compact
 .It ⏎ o
 the issue's worktree, or a new one; see
-.Sx ISSUES
+.Sx ISSUES ;
+on a milestone, fold or unfold it
+.It ← →
+fold or unfold the selected milestone;
+.Sq ←
+on an issue goes to its heading, and on a folded milestone to the repo's
 .It n
 Claude in the issue's repo, without a worktree, asked to read the issue
 .It \&!
 open the session of the next issue marked
 .Sq \&!
 on the right and select the issue: the first one below the selected row, going
-round to the top.
+round to the top; a folded milestone unfolds for it.
 After the issues come the sessions that need you without an issue in the list,
 also when a search hides it; they open too, and the selection stays.
 Pressing it again goes on until it has reached every session that needs you,
@@ -374,7 +379,7 @@ elsewhere
 start the issue in another repo, for this issue only; the picker marks the
 current one
 .It b
-open the issue in the browser
+open the issue, or the milestone, in the browser
 .It /
 search keys, titles, statuses and labels
 .It r
@@ -576,6 +581,34 @@ no open milestone.
 Within each, issues go by number.
 Give milestones due dates to set their order; a repo without milestones
 lists its issues by number.
+.Pp
+Each open milestone gets a heading under its repo, like
+.Ql ▾ 1.2  in 4d  2 of 6 done ,
+and the issues in none come under
+.Ql \&No milestone ;
+a repo without milestones has neither.
+The due date is green, orange from 3 days left, red on the last day and once
+overdue.
+The counts are GitHub's own for the whole milestone, so they include pull
+requests and issues assigned to others; while nothing is done, the heading
+says how many are open, like
+.Ql 9 open .
+.Pp
+.Sq ⏎
+on a milestone folds
+.Pq Sq ▸
+or unfolds
+.Pq Sq ▾
+it.
+At the start each repo's first milestone and
+.Ql \&No milestone
+are unfolded and the others folded; what you change stays until the list
+restarts.
+A folded milestone shows
+.Sq \&!
+when a session of one of its issues needs you, and a search shows its matches
+all the same.
+.Pp
 walle knows a repo when a session ran in it or in a folder inside it, or when
 Claude ever ran there: the folders listed in
 .Pa ~/.claude.json ,
@@ -638,7 +671,8 @@ on a heading, when walle last checked it, like
 .Ql ✓ 2m ,
 or
 .Ql ✕ 2m
-in red with the reason when the check since then failed.
+in red with the reason when the check since then failed;
+on a milestone, its description and its link.
 .Pp
 ⏎ on an issue opens that worktree's session, or a new Claude there; with
 several sessions, one that needs you, else a running one, else the latest.

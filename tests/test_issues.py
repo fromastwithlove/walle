@@ -1,10 +1,11 @@
 import json
+import re
 import urllib.error
 
 import pytest
 
 from conftest import git
-from walle import issues, sessions
+from walle import cli, issues, sessions
 from walle.worktrees import ticket_prompt
 
 
@@ -116,11 +117,97 @@ def test_github_issues_go_by_open_milestone_due_soonest_then_undated_oldest_then
     assert "milestone" not in got[-1] and "milestone" not in got[-2]
 
 
+def test_a_github_issue_keeps_what_its_milestone_says_without_another_request(http, monkeypatch, repo):
+    git(repo, "remote", "set-url", "origin", "git@github.com:me/app.git")
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
+    answers, calls = http
+    answers[GRAPHQL] = viewer("me")
+    full = {"number": 1, "title": "1.2 🚀", "state": "open", "due_on": None, "html_url": "https://github.com/me/app/milestone/1",
+            "description": "Login 🔑 first,\r\nthen settings", "open_issues": 4, "closed_issues": 2}
+    bare = {"number": 2, "title": "🚀", "state": "open", "due_on": None, "description": None}
+    answers["https://api.github.com/repos/me/app/issues"] = [{**github_issue(1), "milestone": full}, {**github_issue(2), "milestone": bare}]
+    (first, second), _ = issues.github_issues(str(repo))
+    assert first["milestone"] == "1.2"
+    assert first["plan"] == {"url": full["html_url"], "about": "Login first, then settings", "open": 4, "closed": 2}
+    assert second["milestone"] == "Milestone 2" and second["plan"] == {"url": None, "about": "", "open": 0, "closed": 0}
+    assert len(calls) == 2
+
+
+def planned(*issues_of, root="/r/app"):
+    """A cache with one repo's issues, given as (number, milestone or None), in the order they're fetched in."""
+    items = [{"ref": f"github:me/app#{n}", "key": f"GH-{n}", "label": f"#{n}", "number": n, "title": f"Issue {n}", "status": "open",
+              "labels": [], "group": f"github:{root}", "heading": "app", "note": "GitHub",
+              **({"milestone": m, "due": None, "plan": {"url": f"u/{m}", "about": "", "open": 3, "closed": 1}} if m else {})}
+             for n, m in issues_of]
+    return {"sources": {f"github:{root}": {"items": items, "at": 1, "error": None}}}
+
+
+def names(rows):
+    return [r.get("label") or r["title"] for r in rows]
+
+
+PLANNED = planned((12, "1.2"), (15, "1.2"), (8, "Later"), (3, None))
+LATER, NO_MILESTONE = "milestone:github:/r/app:u/Later", "milestone:github:/r/app:"
+
+
+def test_rows_put_a_heading_before_each_milestones_issues_and_those_in_none():
+    assert names(issues.rows(PLANNED)) == ["app", "1.2", "#12", "#15", "Later", "#8", "No milestone", "#3"]
+    assert [r["ref"] for r in issues.rows(PLANNED) if r["row"] == "milestone"][1:] == [LATER, NO_MILESTONE]
+
+
+def test_rows_of_a_repo_without_milestones_have_no_milestone_heading():
+    assert names(issues.rows(planned((1, None), (2, None)), folds={})) == ["app", "#1", "#2"]
+
+
+def test_rows_start_with_every_milestone_folded_but_the_first_and_no_milestone():
+    found = issues.rows(PLANNED, folds={})
+    assert names(found) == ["app", "1.2", "#12", "#15", "Later", "No milestone", "#3"]
+    later = next(r for r in found if r["ref"] == LATER)
+    assert later["folded"] and names(later["issues"]) == ["#8"]
+
+
+def test_rows_fold_and_unfold_what_was_chosen():
+    folds = {LATER: False, NO_MILESTONE: True}
+    assert names(issues.rows(PLANNED, folds=folds)) == ["app", "1.2", "#12", "#15", "Later", "#8", "No milestone"]
+
+
+def test_a_search_shows_folded_matches_and_hides_milestones_without_any():
+    assert names(issues.rows(PLANNED, "#8", {LATER: True})) == ["app", "Later", "#8"]
+    assert names(issues.rows(PLANNED, "issue 3", {})) == ["app", "No milestone", "#3"]
+
+
+def test_rows_group_the_milestones_of_a_cache_from_before_they_kept_their_details():
+    cache = planned((12, "1.2"), (8, "Later"), (3, None))
+    for i in cache["sources"]["github:/r/app"]["items"]:
+        i.pop("plan", None)
+    found = issues.rows(cache, folds={})
+    assert names(found) == ["app", "1.2", "#12", "Later", "No milestone", "#3"]
+    assert [issues.progress(r) for r in found if r["row"] == "milestone"] == ["", "1 open", ""]
+
+
+@pytest.mark.parametrize("done, left, text", [(2, 4, "2 of 6 done"), (0, 9, "9 open"), (5, 0, "5 of 5 done")])
+def test_progress_counts_what_is_done_once_something_is(done, left, text):
+    assert issues.progress({"closed": done, "open": left, "folded": False, "issues": []}) == text
+
+
+def test_the_issues_command_prints_milestones_with_every_issue(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "all_sessions", lambda: [])
+    monkeypatch.setattr(issues, "known_repos", lambda sessions: {})
+    monkeypatch.setattr(issues, "refresh", lambda roots, cache: PLANNED)
+    cli.cmd_issues(False)
+    lines = [re.sub(r"\x1b\[\d*m", "", line) for line in capsys.readouterr().out.splitlines()]
+    assert [line.split("  ")[0] if line[:1] != " " else line.rstrip() for line in lines if line] == [
+        "app", "  1.2  1 of 4 done", "    #12          open         Issue 12", "    #15          open         Issue 15",
+        "  Later  1 of 4 done", "    #8           open         Issue 8", "  No milestone", "    #3           open         Issue 3"]
+
+
 def test_until_says_when_a_milestone_is_due(monkeypatch):
     monkeypatch.setattr(issues.time, "time", lambda: 1_000_000)
     assert issues.until((1_000_000 + 5 * 86400) * 1000, "due", "overdue") == "due in 5d"
     assert issues.until(999_000 * 1000, "due", "overdue") == "overdue"
     assert issues.until((1_000_000 + 3 * 3600) * 1000) == "ends in 3h"
+    assert issues.until((1_000_000 + 4 * 86400) * 1000, "", "overdue") == "in 4d"
+    assert issues.until((1_000_000 + 60) * 1000, "", "overdue") == "today"
 
 
 class Page:
