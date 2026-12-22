@@ -9,7 +9,8 @@
 #   sh scripts/e2e tmux ARGS...         a tmux command on that walle server: tmux show -gv @c_text
 #   sh scripts/e2e stop                 kill both servers and remove the folder
 #
-# `claude` is a stand-in that does nothing: Claude Code isn't logged in with a temporary HOME.
+# `claude` is a stand-in that does nothing: Claude Code isn't logged in with a temporary HOME. Copies go to the file
+# clipboard in that folder, not to your clipboard.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 state=${E2E_STATE:-$(git -C "$root" rev-parse --absolute-git-dir)/walle-e2e}
@@ -70,6 +71,9 @@ start() {
     : > "$dir/home/.zshrc"
     for t in /usr/bin/true /bin/true; do [ -x "$t" ] && break; done
     ln -s "$t" "$dir/bin/claude"
+    mkdir -p "$dir/home/.config/walle"
+    printf 'set -s copy-command "cat > %s/clipboard"\nset -gF @walle_clipboard "#{copy-command}"\n' "'$dir'" \
+        > "$dir/home/.config/walle/tmux.conf"
     export TMUX_TMPDIR="$dir" HOME="$dir/home" PATH="$dir/bin:$PATH" GIT_CONFIG_NOSYSTEM=1
     folder=${1:-$dir/project}
     if [ -z "${1-}" ]; then

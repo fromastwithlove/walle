@@ -108,6 +108,8 @@ Colours, the list's width, branch types and Claude's first message in a worktree
 
 **`Ctrl-A` is my shell's start of line.** `Ctrl-A Ctrl-A` sends it through. Or pick another prefix with `set -g prefix C-s` in `~/.config/walle/tmux.conf`; the hints follow it.
 
+**Copying over SSH gives me old text.** Your terminal has to accept copies from programs, and Apple's Terminal reportedly doesn't. Running `ssh` inside a walle on your own Mac works in any terminal, with tmux 3.7 or newer there; more in `walle help`, under "Copying over SSH".
+
 **Do I need worktrees, Linear or Xcode?** No. `n` starts Claude in any folder, the Issues tab shows only what you've set up, and the Xcode cleanup only happens in repos that have DerivedData.
 
 **Something broke after a Claude Code update.** Problems in Claude Code that walle works around have the [upstream](https://github.com/fromastwithlove/walle/issues?q=is%3Aissue%20state%3Aopen%20label%3Aupstream) label; if yours isn't there, please open an issue.

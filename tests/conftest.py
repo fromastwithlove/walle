@@ -1,6 +1,14 @@
+import fcntl
 import os
+import pty
+import re
+import select
+import signal
+import struct
 import subprocess
 import tempfile
+import termios
+import time
 from pathlib import Path
 
 import pytest
@@ -39,14 +47,65 @@ def repo(tmp_path):
 
 
 @pytest.fixture
-def e2e(tmp_path):
-    """Runs scripts/e2e with its state in tmp_path, so a run of your own in this clone stays; stops what's left after."""
+def e2e_run():
+    """Makes runners of scripts/e2e, each with its state in a folder, so a run of your own in this clone stays; stops
+    what's left after."""
     script = Path(__file__).resolve().parents[1] / "scripts" / "e2e"
-    env = {**os.environ, "E2E_STATE": str(tmp_path / "state")}
+    runs = []
 
-    def run(*args):
-        return subprocess.run(["sh", str(script), *args], env=env, capture_output=True, text=True, timeout=60)
+    def runner(folder):
+        folder.mkdir(exist_ok=True)
+        env = {**os.environ, "E2E_STATE": str(folder / "state")}
 
-    run.state = tmp_path / "state"
-    yield run
-    run("stop")
+        def run(*args):
+            return subprocess.run(["sh", str(script), *args], env=env, capture_output=True, text=True, timeout=60)
+
+        run.state = folder / "state"
+        runs.append(run)
+        return run
+
+    yield runner
+    for run in runs:
+        run("stop")
+
+
+@pytest.fixture
+def e2e(e2e_run, tmp_path):
+    return e2e_run(tmp_path)
+
+
+class Terminal:
+    """Attached to walle like Apple's Terminal: answers OSC 11 with its background, and never says when that changes."""
+
+    def __init__(self, socket, env=()):
+        self.background = b"0000/0000/0000"
+        self.drawn = b""
+        self.asked = 0
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            for name in ("TMUX", "SSH_CONNECTION"):
+                os.environ.pop(name, None)
+            os.environ.update({"TERM": "xterm-256color", **dict(env)})
+            os.execvp("tmux", ["tmux", "-u", "-S", socket, "attach"])
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 160, 0, 0))
+
+    def run(self, secs, until=lambda: False):
+        end = time.time() + secs
+        while time.time() < end and not until():
+            if select.select([self.fd], [], [], 0.05)[0]:
+                data = os.read(self.fd, 65536)
+                self.drawn += data
+                for _ in re.findall(rb"\033\]11;\?", data):
+                    self.asked += 1
+                    os.write(self.fd, b"\033]11;rgb:" + self.background + b"\033\\")
+        return until()
+
+    def leave_and_come_back(self):
+        os.write(self.fd, b"\033[O")
+        self.run(0.2)
+        os.write(self.fd, b"\033[I")
+
+    def close(self):
+        os.kill(self.pid, signal.SIGKILL)
+        os.waitpid(self.pid, 0)
+        os.close(self.fd)

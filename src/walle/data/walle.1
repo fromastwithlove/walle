@@ -413,7 +413,8 @@ scroll mode where you are, to select and copy with the keys
 .It Ctrl-A Ctrl-A
 send Ctrl-A through (start of line)
 .It drag
-copy to the clipboard
+copy to the clipboard; see
+.Sx Copying over SSH
 .El
 .Ss \&In scroll mode
 .Bl -tag -width "Ctrl-A Space" -compact
@@ -436,7 +437,59 @@ for the older and newer match
 .It q
 back
 .El
+.Ss Copying over SSH
+A copy goes to this machine's clipboard, through tmux's
+.Ql copy-command
+.Pq Ql pbcopy ,
+and to the terminal as an escape code (OSC 52).
+When you came to
+.Nm
+over SSH, only the terminal can reach the clipboard of the machine you're
+sitting at, so the clipboard of the machine
+.Nm
+runs on is left alone.
+.Nm
+can't tell whether the terminal took the text, and says so.
+If pasting gives you something older:
+.Bl -bullet
+.It
+Run
+.Ql ssh
+in a shell in a
+.Nm
+on your own machine
+.Po
+.Sq s
+in the list
+.Pc .
+That works in any terminal, with tmux 3.7 or newer on your machine.
+.It
+Or use a terminal that takes OSC 52.
+Ghostty, kitty, WezTerm and Alacritty do by default; iTerm2 once
+.Dq Applications in terminal may access clipboard
+is on, under Settings, General, Selection.
+Apple's Terminal is reported not to.
+.It
+Or select past tmux, holding Fn in Apple's Terminal, Option in iTerm2 or Shift
+in most others while you drag, and copy with the terminal's own key.
+.El
 .Pp
+For the first one, from tmux 3.7,
+.Nm
+lets programs in the panes in sight set your clipboard, also those on a
+machine you reached with
+.Ql ssh ;
+they can't read it.
+.Ql set -s set-clipboard external
+in
+.Pa ~/.config/walle/tmux.conf
+turns that off.
+A
+.Ql copy-command
+of your own in that file replaces
+.Ql pbcopy ,
+and also runs over SSH.
+.Ss \&In the status bar
 The status bar shows the CPU (100% is one core, as in Activity Monitor) and
 memory of everything in the workspace.
 On the right, on a Claude subscription, how much of its limits you've used and
