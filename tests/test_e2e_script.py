@@ -1,26 +1,10 @@
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "e2e"
-
 pytestmark = pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
-
-
-@pytest.fixture
-def e2e(tmp_path):
-    """Runs scripts/e2e with its state in tmp_path, so a run of your own in this clone stays; stops what's left after."""
-    env = {**os.environ, "E2E_STATE": str(tmp_path / "state")}
-
-    def run(*args):
-        return subprocess.run(["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
-
-    run.state = tmp_path / "state"
-    yield run
-    run("stop")
 
 
 def test_start_runs_walle_on_its_own_server_in_a_folder_that_stop_removes(e2e):

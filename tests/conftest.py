@@ -1,6 +1,7 @@
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -35,3 +36,17 @@ def repo(tmp_path):
     git(root, "push", "-q", "-u", "origin", "main")
     git(root, "remote", "set-head", "origin", "main")
     return root
+
+
+@pytest.fixture
+def e2e(tmp_path):
+    """Runs scripts/e2e with its state in tmp_path, so a run of your own in this clone stays; stops what's left after."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "e2e"
+    env = {**os.environ, "E2E_STATE": str(tmp_path / "state")}
+
+    def run(*args):
+        return subprocess.run(["sh", str(script), *args], env=env, capture_output=True, text=True, timeout=60)
+
+    run.state = tmp_path / "state"
+    yield run
+    run("stop")
