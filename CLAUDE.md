@@ -23,6 +23,24 @@ walle is for anyone who runs Claude Code, so a feature must work on setups unlik
 - Defaults suit most people. Anything team- or taste-specific gets a setting (`WALLE_*`, or `git config` per repo) documented in the manual.
 - If it only fits our own workflow, it doesn't go in walle: it belongs in personal config such as `~/.config/walle/tmux.conf`, or a script.
 
+## Quality and performance
+
+walle runs all day beside Claude and heavy builds, so it has to be fast, light and simple. This holds for every change, a small fix too, with or without an issue.
+
+- Fix the cause, not the symptom, with the simplest code that fully solves it. Reuse what's there, and leave no dead code, duplicates or "for now" workarounds.
+- Cost is time per run × how often it runs. The hot paths, where every millisecond counts:
+  - the list's key loop and `draw` (each key), and its worker's `pane_scan` (up to 4 times a second)
+  - `load.sh` and the status bar's formats (every second), `walle _statusline` and the hooks in `WALLE_HOOKS` (each Claude update or tool call, in every session)
+  - `all_sessions` (every 10 s), `git_state` (every 5 s), and the start of any `walle` command, imports included
+- The key loop never waits for a process, the network or a big file: that goes to a background thread, and the list shows what it has meanwhile.
+- Do less before doing it faster: no new process where a tmux format, a file or one combined call will do, no polling where a hook or event exists, no reading again what hasn't changed, no import on a hot path that only another command needs.
+- Measure, don't guess. When a change touches a hot path or something you wait for, time the realistic options before choosing one, then the finished change against `main`:
+  - the median of 20 runs or more on the same machine, with CPU time and the number of processes started where they matter
+  - with made-up data at a heavy user's size (hundreds of sessions, dozens of panes, a big repo) under a temporary HOME
+- Turn down the slower option unless it's clearly simpler and the difference can't be noticed at that frequency. A hot path that gets slower needs a reason, and the user's OK.
+- Report the numbers, before and after, with how they were measured. If nothing needed measuring, say why in a line; never call something faster without numbers.
+- Benchmark scripts stay out of the repo. No timing limits in tests, as they fail on a busy machine: test the cause instead, such as how many processes a scan starts or that the cache is used.
+
 ## Colours
 
 - Every colour comes from one palette, by role: `make_palette()` in `tui.py` for curses, the `@c_*` options in `data/dark.conf` and `data/light.conf` for tmux. Drawing code and tmux formats use the roles (`C["accent"]`, `#{@c_text}`), never a colour number or `curses.COLOR_*`.
@@ -51,8 +69,8 @@ In this order:
 
 1. Research best practices from well-established sources: the docs, changelogs and upstream issues of Claude Code, tmux and git, and mature tools that solve the same problem. Post it on the issue as a comment with the links.
 2. Read the code it touches and `docs/decisions/`.
-3. Plan the change, its tests, its docs (manual, README, `?` screen) and whether it needs a decision record: the path chosen and the options turned down.
-4. Write the tests first, then build until they pass, with one `uv run pytest` at the end.
-5. Have a sceptical reviewer read the change: a new agent on this session's model (no `model` override, never a smaller one), given only the issue and `git diff`, not your plan or reasoning. It looks for bugs, broken rules from this file, missing tests or docs, and what breaks on someone else's setup, each with `file:line` and how it fails, and no style nits. Check each finding in the code, fix the real ones (with a test where one fits), and say which you dropped and why.
+3. Plan the change, its tests, its docs (manual, README, `?` screen) and whether it needs a decision record: the path chosen and the options turned down, with their measurements where "Quality and performance" asks for them.
+4. Write the tests first, then build until they pass, with one `uv run pytest` at the end. Then measure the change against `main`.
+5. Have a sceptical reviewer read the change: a new agent on this session's model (no `model` override, never a smaller one), given only the issue and `git diff`, not your plan or reasoning. It looks for bugs, broken rules from this file, wasted work on hot paths, missing tests or docs, and what breaks on someone else's setup, each with `file:line` and how it fails, and no style nits. Check each finding in the code, fix the real ones (with a test where one fits), and say which you dropped and why.
 6. Check it end to end with `sh scripts/e2e start`, then `wait`, `keys` and `screen`: this clone's walle on a throwaway tmux server, never on the `walle` server in use. Say what the screen showed.
 7. Clean up with `sh scripts/e2e stop`, and remove anything else the work left.
