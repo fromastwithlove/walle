@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .common import WalleError
 from .sessions import SPINNER
+from .theme import next_key
 from .tui import SafeScreen, make_palette
 from .workspace import tmux, tmux_open
 from .worktrees import (
@@ -355,7 +356,6 @@ class Form:
         scr.refresh()
 
     def run(self):
-        self.scr.timeout(100)
         try:
             while True:
                 if self.fetch != self.seen_fetch:
@@ -369,7 +369,7 @@ class Form:
                     return self.result
                 self.draw()
                 try:
-                    ch = self.scr.get_wch()
+                    ch = next_key(self.scr, 100, [])
                 except curses.error:
                     continue
                 if self.key(ch) == "quit":

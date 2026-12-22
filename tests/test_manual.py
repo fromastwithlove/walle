@@ -8,7 +8,7 @@ import pytest
 from walle.cli import MANUAL
 
 SRC = Path(MANUAL).parents[1]
-INTERNAL = {"WALLE_BIN", "WALLE_HOOKS"}
+INTERNAL = {"WALLE_LOOKS", "WALLE_BIN", "WALLE_HOOKS"}
 
 
 def test_manual_has_every_setting_the_code_reads():

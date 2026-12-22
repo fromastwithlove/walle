@@ -252,7 +252,7 @@ def test_pane_scan_lists_the_panes_waiting_for_your_ok_with_when_they_asked(fake
                       ("%3 @2 3 claude:b", "permission", 128, "", "", "working"),
                       ("%4 @3 4 claude:c", "working", 128, "", "1796577449", "working"),
                       ("%5 @4 5 claude:d", "permission", 128, "1", "1796577449", "")]
-    _, states, guessed, prompts, _ = workspace.pane_scan()
+    _, states, guessed, prompts, _, _ = workspace.pane_scan()
     assert prompts == {"%2": (1796577449, "working")}
     assert states == {"%2": "permission", "%3": "permission", "%4": "working"} and guessed == {"%5": "permission"}
 
@@ -302,3 +302,18 @@ def test_check_tools_refuses_a_missing_tmux_or_claude(tools):
     tools["on_path"] = {"tmux"}
     with pytest.raises(SystemExit, match="Claude Code isn't on your PATH"):
         workspace.check_tools()
+
+
+@pytest.mark.parametrize("version, asks", [("3.3a", False), ("3.4", True), ("3.8a", True), ("4.0", True), ("master", False),
+                                           ("", False)])
+def test_ask_past_tmux_needs_a_tmux_that_reads_the_answer(monkeypatch, version, asks):
+    calls = []
+
+    def tmux(*args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, version + "\n" if args[0] == "display-message" else "", "")
+
+    monkeypatch.setattr(workspace, "tmux", tmux)
+    monkeypatch.setattr(workspace, "my_pane", lambda: "%1")
+    assert workspace.ask_past_tmux() is asks
+    assert (("set-option", "-p", "-t", "%1", "allow-passthrough", "all") in calls) is asks

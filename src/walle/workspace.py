@@ -212,6 +212,15 @@ def prefix_label():
     return "^A" if key in ("", "C-a") else key
 
 
+def ask_past_tmux():
+    """Let the list's pane ask the terminal itself, out of sight too. False before tmux 3.4, which doesn't know the
+    answer and would type it into a pane."""
+    m = re.fullmatch(r"(\d+)\.(\d+)[a-z]?", tmux("display-message", "-p", "#{version}").stdout.strip())
+    if not m or (int(m[1]), int(m[2])) < (3, 4):
+        return False
+    return tmux("set-option", "-p", "-t", my_pane(), "allow-passthrough", "all").returncode == 0
+
+
 def self_command():
     return shlex.join([walle_bin(), "sessions"])
 
@@ -297,12 +306,13 @@ def sync_window_names(sessions):
 def pane_scan():
     """One cheap look at this tmux session's panes: a fingerprint that changes when one opens, closes, moves or
     restarts, {pane: state} as walle's hooks left it, {pane: state} the list guessed for a Claude without them,
-    {pane: (when it asked, the main agent's state)} for the panes waiting for your OK, and the pane shown beside the list."""
+    {pane: (when it asked, the main agent's state)} for the panes waiting for your OK, the pane shown beside the list, and
+    tmux.conf's count of your returns to the terminal."""
     fmt = ("#{pane_id} #{window_id} #{pane_pid} #{@agent_session}\t#{@walle_state}\t#{pane_width}\t#{@walle_guess}"
-           "\t#{@walle_asked}\t#{@walle_main}")
-    me, sig, states, guessed, prompts, panes = my_pane(), [], {}, {}, {}, []
+           "\t#{@walle_asked}\t#{@walle_main}\t#{WALLE_LOOKS}")
+    me, sig, states, guessed, prompts, panes, looks = my_pane(), [], {}, {}, {}, [], ""
     for line in tmux("list-panes", "-s", "-t", me or f"={TMUX_SESSION}:", "-F", fmt).stdout.splitlines():
-        head, state, width, guess, asked, main = (line.split("\t") + [""] * 5)[:6]
+        head, state, width, guess, asked, main, looks = (line.split("\t") + [""] * 6)[:7]
         pane, window = (head.split(" ") + [""])[:2]
         sig.append(head)
         if state:
@@ -312,7 +322,7 @@ def pane_scan():
         panes.append((pane, window, int(width or 0)))
     my_window = next((w for p, w, _ in panes if p == me), None)
     beside = [(width, p) for p, w, width in panes if w == my_window and p != me]
-    return "\n".join(sig), states, guessed, prompts, max(beside)[1] if beside else None
+    return "\n".join(sig), states, guessed, prompts, max(beside)[1] if beside else None, looks
 
 
 def find_pane(s, panes):

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import threading
@@ -21,11 +22,11 @@ from .issues import (
     REFRESH as ISSUES_REFRESH, branch_type, done_issue, known_repos, load_cache, refresh as refresh_issues, remember_team,
     rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
-from .theme import DATA, detect
+from .theme import DATA, Questions, chosen, detect, next_key, theme_of
 from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, merged, repo_root, ticket_prompt
 from .workspace import (
-    close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names, tmux,
-    tmux_open, tmux_panes
+    ask_past_tmux, close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names,
+    tmux, tmux_open, tmux_panes
 )
 
 
@@ -37,7 +38,8 @@ REFRESH = 10
 GIT_REFRESH, GIT_RESTING = 5, 30
 POLL = 100  # ms between looks at what the worker swapped in, while no key comes
 # What the worker reads into the list's data; nothing else changes them.
-LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside", "asked", "entered")
+LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside", "asked", "entered",
+        "looks")
 MESSAGE_FOR = 10  # s a message stays in tmux, where keys often go to Claude rather than the list
 MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
 
@@ -335,9 +337,10 @@ def tui():
     palette = {}
     tmux_mode = in_tmux()
     prefix = prefix_label()
-    theme = detect()
-    if tmux_mode and tmux("show", "-gv", "@walle_theme").stdout.strip() != theme:
-        tmux("source-file", str(DATA / f"{theme}.conf"))
+    view["theme"] = detect()
+    if tmux_mode and tmux("show", "-gv", "@walle_theme").stdout.strip() != view["theme"]:
+        tmux("source-file", str(DATA / f"{view['theme']}.conf"))
+    questions = Questions(ask_past_tmux()) if tmux_mode and not chosen() else None
 
     # The worker reads the sessions and panes into a copy of these and swaps it in, so drawing never sees half a reload.
     lock, wake, stop = threading.RLock(), threading.Event(), threading.Event()
@@ -457,7 +460,7 @@ def tui():
     def scan(live):
         """Read the panes' hook states into new dicts in live, noting when each was first seen; True when the panes
         themselves changed."""
-        sig, live["states"], live["guessed"], prompts, live["beside"] = pane_scan()
+        sig, live["states"], live["guessed"], prompts, live["beside"], live["looks"] = pane_scan()
         live["asked"] = {pane: int(asked) for pane, (asked, _) in prompts.items()}
         seen, now = dict(live.get("seen", {})), time.time()
         for pane, state in live["states"].items():
@@ -561,13 +564,28 @@ def tui():
 
     def wait_key(stdscr):
         """Read one key with no timeout, for questions."""
-        stdscr.timeout(-1)
         # Keys pressed while the list was busy, like a second ⌫ during a slow check, mustn't answer the question.
         curses.flushinp()
-        try:
-            return stdscr.get_wch()
-        finally:
-            stdscr.timeout(POLL)
+        answers = []
+        while True:
+            try:
+                return next_key(stdscr, -1, answers)
+            except curses.error:
+                if not answers:
+                    raise
+                answers.clear()
+
+    def follow(answers):
+        """Take on the theme of the terminal's answers; True when it changed."""
+        new = theme_of(answers.pop().encode()) if answers else None
+        answers.clear()
+        if not new or new == view["theme"]:
+            return False
+        view["theme"] = new
+        palette.update(make_palette(curses, new))
+        if tmux_mode:
+            tmux("source-file", str(DATA / f"{new}.conf"))
+        return True
 
     def fit(text, room, selected):
         """The part of text that fits in room: a cut one ends in "…", a selected one scrolls through once."""
@@ -913,7 +931,7 @@ def tui():
         stdscr.keypad(True)
         if curses.has_colors():
             curses.use_default_colors()
-        palette.update(make_palette(curses, theme))
+        palette.update(make_palette(curses, view["theme"]))
         view["msg"] = "Loading…"
         draw(stdscr, [])
         live = {}
@@ -921,7 +939,6 @@ def tui():
         publish(live)
         view["msg"] = ""
         fetch_issues()
-        stdscr.timeout(POLL)
         threading.Thread(target=worker, daemon=True).start()
         try:
             while True:
@@ -1131,11 +1148,14 @@ def tui():
                 view["sel"] = min(view["sel"], max(0, len(items) - 1))
                 draw(stdscr, items)
                 drawn = view["gen"]
+            answers = []
             while True:
+                ask = questions and questions.due(view.get("looks"), time.time())
+                if ask:
+                    os.write(sys.stdout.fileno(), ask)
                 left = view["redraw_at"] - time.time()
-                stdscr.timeout(max(1, min(POLL, int(left * 1000))) if left < float("inf") else POLL)
                 try:
-                    ch = stdscr.get_wch()
+                    ch = next_key(stdscr, max(1, min(POLL, int(left * 1000))) if left < float("inf") else POLL, answers)
                     break
                 except KeyboardInterrupt:
                     if tmux_mode:
@@ -1143,6 +1163,8 @@ def tui():
                     view["done"] = ("quit", None)
                     return
                 except curses.error:
+                    if follow(answers):
+                        return
                     if tmux_mode and view["msg"] and time.time() - view.get("msg_at", 0) >= MESSAGE_FOR:
                         view["msg"] = ""
                         return

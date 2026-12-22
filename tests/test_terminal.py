@@ -66,6 +66,24 @@ def terminal(e2e):
     term.close()
 
 
+def test_coming_back_to_the_terminal_asks_once_and_the_list_and_the_tmux_bar_follow(e2e, terminal):
+    theme = lambda: e2e("tmux", "show", "-gv", "@walle_theme").stdout.strip()  # noqa: E731
+    terminal.run(4)
+    assert theme() == "dark"
+    for background, name, tab in ((b"ffff/ffff/ffff", "light", b"38;5;166"), (b"0000/0000/0000", "dark", b"38;5;173")):
+        terminal.background, terminal.asked = background, 0
+        terminal.run(3)
+        assert terminal.asked == 0
+        terminal.drawn = b""
+        terminal.leave_and_come_back()
+        assert terminal.run(8, lambda: theme() == name)
+        assert terminal.run(5, lambda: re.search(rb"\033\[[\d;]*" + tab + rb"m(\033\[1m)?Sessions", terminal.drawn))
+        terminal.run(3)
+        assert terminal.asked == 1
+    screen = e2e("screen").stdout
+    assert "No sessions." in screen and "rgb:" not in screen
+
+
 def test_switching_to_a_window_draws_it_at_its_full_size_at_once(e2e, terminal):
     e2e("tmux", "new-window", "-d", "-n", "other", "sh -c 'echo OTHER; exec cat'")
     window = "=walle:other"

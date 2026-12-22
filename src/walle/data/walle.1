@@ -729,8 +729,8 @@ by default, or a number of columns; it's kept when the terminal resizes.
 Xcode's DerivedData location.
 .It Ev WALLE_THEME
 .Ql auto
-by default: dark or light colours after the terminal's background (or Claude
-Code's
+by default: dark or light colours after the terminal's background, asked again
+when you come back to the terminal (or Claude Code's
 .Ql /theme
 when the terminal doesn't say);
 .Ql dark
@@ -887,11 +887,19 @@ and
 .Nm ;
 the Claude sessions stay resumable.
 .It
-Light or dark is decided when the list starts, for the list, the popup and the
-tmux bar.
-After switching your terminal's colours,
-.Ql Ctrl-A \&[
-twice picks them up.
+After your terminal's colours switch, by hand or with the system's light and
+dark mode, the list and the tmux bar follow when you come back to the terminal
+from another window or app, or at once where the terminal announces the switch
+and tmux is 3.6 or newer.
+If they switch while you stay in the terminal, go to another app and back.
+With several terminals attached, the colours go by the one attached first.
+The terminal has to report focus and its background for this; a popup that's
+open keeps its colours, and a list run outside
+.Nm Ns 's
+tmux keeps those it started with.
+tmux 3.3 doesn't tell the list the terminal's background at all: update tmux, or
+set
+.Ev WALLE_THEME .
 .El
 .Sh SEE ALSO
 .Xr git-worktree 1 ,
