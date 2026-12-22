@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -129,6 +130,14 @@ def test_statusline_prints_nothing_without_a_status_line_of_yours(statusline, tm
     monkeypatch.chdir(tmp_path)
     statusline("not json")
     assert capfd.readouterr().out == ""
+
+
+def test_statusline_loads_only_what_it_uses(tmp_path):
+    code = ("import sys; sys.argv = ['walle', '_statusline']; from walle.cli import main; main(); "
+            "print(*sorted({'argparse', 'curses', 'urllib.request', 'walle.issues', 'walle.tui', 'walle.worktrees'} & set(sys.modules)))")
+    env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+    r = subprocess.run([sys.executable, "-c", code], input=status_input(tmp_path), env=env, capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stdout.strip(), r.stderr) == (0, "", "")
 
 
 @pytest.fixture
