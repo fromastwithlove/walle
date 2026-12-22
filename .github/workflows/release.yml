@@ -21,6 +21,10 @@ jobs:
   bump:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Holds the key that may push to main past the ruleset, for runs on main only: see docs/decisions/0012.
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: write
     outputs:
@@ -32,6 +36,7 @@ jobs:
           # main as it is now, not when the run was started; every tag, for the last release.
           ref: main
           fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_KEY }}
       - name: Commit the version to main
         id: bump
         env:

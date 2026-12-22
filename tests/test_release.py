@@ -1,3 +1,4 @@
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -164,3 +165,22 @@ def test_notes_for_an_existing_tag_cover_only_its_own_commits(project):
     assert r.stdout.strip() == "v0.2.0"
     assert "- Add a key\n" in out.read_text()
     assert "Something after" not in out.read_text()
+
+
+def jobs():
+    """release.yml's jobs by name, as text: walle has no packages, so no YAML parser."""
+    text = (SCRIPT.parent / "workflows" / "release.yml").read_text().split("\njobs:\n")[1]
+    parts = re.split(r"^  (\w+):\n", text, flags=re.M)[1:]
+    return dict(zip(parts[::2], parts[1::2]))
+
+
+def test_only_the_version_job_gets_the_key_that_may_push_to_main():
+    found = jobs()
+    assert set(found) == {"bump", "tests", "release"}
+    assert "ssh-key: ${{ secrets.RELEASE_KEY }}" in found["bump"]
+    # The environment only allows main, so a workflow on another branch can't read the key.
+    assert re.search(r"^    environment:\n      name: release\n", found["bump"], re.M)
+    for name in ("tests", "release"):
+        assert "RELEASE_KEY" not in found[name]
+        assert "environment:" not in found[name]
+        assert "secrets: inherit" not in found[name]
