@@ -1,5 +1,10 @@
 import json
 import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 
 import pytest
 
@@ -8,7 +13,7 @@ from walle import worktrees
 from walle.common import WalleError, size
 from walle.worktrees import (
     add_worktree, branch_types, clean_branch, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec,
-    read_refs, session_label, ticket_prompt, title_case
+    prune_deleted, read_refs, session_label, ticket_prompt, title_case
 )
 
 
@@ -371,3 +376,178 @@ def test_nothing_counts_as_merged_without_origin_head(repo):
     wt = pushed_worktree(repo, "ABC-16")
     git(repo, "remote", "set-head", "origin", "--delete")
     assert not worktrees.merged(wt, "feature/ABC-16")
+
+
+# ---------- branches deleted on origin ----------
+
+def merge_on_the_host(repo, name, how):
+    """Land feature/<name> on origin's main from another clone and delete it there, so this one hasn't heard of it."""
+    host = repo.parent / "host"
+    git(repo.parent, "clone", "-q", str(repo.parent / "origin.git"), str(host))
+    commit(host, "other.txt")
+    if how == "squash":
+        git(host, "merge", "-q", "--squash", f"origin/feature/{name}")
+        git(host, "commit", "-qm", "squash")
+    elif how == "rebase":
+        git(host, "cherry-pick", f"origin/feature/{name}")
+    git(host, "push", "-q", "origin", "main")
+    git(host, "push", "-q", "origin", "--delete", f"feature/{name}")
+
+
+@pytest.fixture
+def background(monkeypatch):
+    """The git commands run through quiet_git, in order."""
+    ran, run = [], worktrees.quiet_git
+
+    def record(root, *args, **options):
+        ran.append("ask" if "--dry-run" in args else args[0])
+        return run(root, *args, **options)
+    monkeypatch.setattr(worktrees, "quiet_git", record)
+    return ran
+
+
+@pytest.mark.parametrize("how, merged", [("squash", True), ("rebase", True), ("closed", False)])
+def test_a_branch_deleted_on_the_host_is_noticed_without_a_fetch_of_your_own(repo, how, merged):
+    wt = pushed_worktree(repo, "ABC-17")
+    merge_on_the_host(repo, "ABC-17", how)
+    assert not worktrees.git_state(wt)["gone"]
+    assert prune_deleted(str(repo))
+    assert worktrees.git_state(wt)["gone"]
+    assert worktrees.merged(wt, "feature/ABC-17") == merged
+
+
+def test_a_branch_already_known_to_be_gone_is_not_asked_about_again(repo, background):
+    pushed_worktree(repo, "ABC-18")
+    merge_on_the_host(repo, "ABC-18", "squash")
+    assert prune_deleted(str(repo)) and not prune_deleted(str(repo))
+    assert background == ["for-each-ref", "ask", "fetch", "for-each-ref"]
+
+
+def test_origin_is_not_fetched_while_the_branches_are_still_there(repo, background):
+    pushed_worktree(repo, "ABC-19")
+    host = repo.parent / "host"
+    git(repo.parent, "clone", "-q", "-b", "feature/ABC-19", str(repo.parent / "origin.git"), str(host))
+    commit(host, "theirs.txt")
+    git(host, "push", "-q")
+    before = git(repo, "for-each-ref")
+    assert not prune_deleted(str(repo))
+    assert background == ["for-each-ref", "ask"]
+    assert git(repo, "for-each-ref") == before
+
+
+def test_only_the_deleted_branches_and_the_default_one_change_here(repo, background):
+    for name in ("ABC-24", "ABC-25", "ABC-26"):
+        pushed_worktree(repo, name)
+    merge_on_the_host(repo, "ABC-24", "squash")
+    host = repo.parent / "host"
+    git(host, "push", "-q", "origin", "--delete", "feature/ABC-25")
+    git(host, "checkout", "-q", "feature/ABC-26")
+    commit(host, "theirs.txt")
+    git(host, "push", "-q")
+    theirs = git(repo, "rev-parse", "origin/feature/ABC-26")
+    assert prune_deleted(str(repo))
+    assert background == ["for-each-ref", "ask", "fetch", "ask", "ask"]
+    assert git(repo, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin").split() == ["HEAD", "feature/ABC-26", "main"]
+    assert git(repo, "rev-parse", "origin/main") == git(host, "rev-parse", "main")
+    assert git(repo, "rev-parse", "origin/feature/ABC-26") == theirs != git(host, "rev-parse", "HEAD")
+
+
+def test_without_origin_head_nothing_can_show_as_merged_so_origin_is_not_asked(repo, background):
+    pushed_worktree(repo, "ABC-27")
+    git(repo, "remote", "set-head", "origin", "--delete")
+    assert not prune_deleted(str(repo))
+    assert background == ["for-each-ref"]
+
+
+def test_a_deleted_branch_that_is_not_checked_out_does_not_cause_a_fetch(repo, background):
+    pushed_worktree(repo, "ABC-20")
+    git(repo, "push", "-q", "origin", "main:other")
+    git(repo, "branch", "-q", "other", "origin/other")
+    git(repo.parent / "origin.git", "branch", "-D", "other")
+    assert not prune_deleted(str(repo))
+    assert background == ["for-each-ref", "ask"]
+
+
+def test_the_default_branch_and_branches_never_pushed_need_no_network(repo, background):
+    create_worktree(str(repo), "ABC-21")
+    assert not prune_deleted(str(repo))
+    assert background == ["for-each-ref"]
+
+
+def test_checking_origin_can_be_turned_off(repo, background):
+    pushed_worktree(repo, "ABC-22")
+    merge_on_the_host(repo, "ABC-22", "squash")
+    git(repo, "config", "walle.checkOrigin", "false")
+    assert not prune_deleted(str(repo))
+    assert background == ["for-each-ref"]
+
+
+def test_checking_origin_is_quiet_offline_without_origin_and_outside_git(repo, tmp_path, capfd):
+    pushed_worktree(repo, "ABC-23")
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
+    assert not prune_deleted(str(repo))
+    git(repo, "remote", "remove", "origin")
+    assert not prune_deleted(str(repo))
+    assert not prune_deleted(str(tmp_path)) and not prune_deleted(str(tmp_path / "missing"))
+    assert capfd.readouterr() == ("", "")
+
+
+def script(path, text):
+    path.write_text(f"#!{sys.executable}\n{text}")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_ssh_gets_no_terminal_and_no_askpass_to_ask_with(repo, tmp_path, monkeypatch):
+    seen = tmp_path / "seen"
+    monkeypatch.setenv("GIT_SSH", script(tmp_path / "ssh", f"""import os
+open({str(seen)!r}, "w").write(f"{{os.getsid(0)}} {{os.environ['SSH_ASKPASS_REQUIRE']}}")
+raise SystemExit(255)"""))
+    assert worktrees.quiet_git(str(repo), "ls-remote", "ssh://host.invalid/app.git").returncode
+    session_id, askpass = seen.read_text().split()
+    assert int(session_id) != os.getsid(0) and askpass == "never"
+
+
+def test_git_does_not_ask_for_a_password(repo, tmp_path, monkeypatch):
+    class Locked(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="app"')
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    asked = tmp_path / "asked"
+    monkeypatch.setenv("GIT_ASKPASS", script(tmp_path / "askpass", f"open({str(asked)!r}, 'w')"))
+    server = TCPServer(("127.0.0.1", 0), Locked)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert worktrees.quiet_git(str(repo), "ls-remote", f"http://127.0.0.1:{server.server_address[1]}/app.git").returncode
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not asked.exists()
+
+
+def test_something_git_left_behind_that_holds_its_output_is_no_error(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_SSH", script(tmp_path / "ssh", """import subprocess
+subprocess.Popen(["sleep", "4"], start_new_session=True)
+raise SystemExit(255)"""))
+    assert worktrees.quiet_git(str(repo), "ls-remote", "ssh://host.invalid/app.git", timeout=2).returncode == 124
+
+
+def test_a_git_that_hangs_is_stopped_with_its_ssh(repo, tmp_path, monkeypatch):
+    seen = tmp_path / "seen"
+    monkeypatch.setenv("GIT_SSH", script(tmp_path / "ssh", f"""import os, time
+open({str(seen)!r}, "w").write(str(os.getpid()))
+time.sleep(60)"""))
+    assert worktrees.quiet_git(str(repo), "ls-remote", "ssh://host.invalid/app.git", timeout=2).returncode == 124
+    pid, end = int(seen.read_text()), time.time() + 5
+    while time.time() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError("ssh still runs")
