@@ -201,6 +201,35 @@ def github_login(owner, name, headers, numbers):
         for n, i in found.items() if i and i["state"] == "CLOSED"}
 
 
+def github_headers(token):
+    return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def github_item(i, owner, name, root):
+    return {
+        "ref": f"github:{owner}/{name}#{i['number']}", "key": f"GH-{i['number']}", "label": f"#{i['number']}",
+        "number": i["number"], "title": plain(i["title"]), "url": i["html_url"], "status": "open", "stage": "unstarted",
+        "labels": [x["name"] for x in i.get("labels", [])], "updated": iso_ms(i["updated_at"]),
+        "group": f"github:{root}", "heading": os.path.basename(root), "note": "GitHub", "root": root,
+        **(milestone_fields(m) if (m := open_milestone(i)) else {}),
+    }
+
+
+def github_titled(root, number):
+    """One issue of root's GitHub repo, whoever it's assigned to, or None when it can't be had."""
+    owner, name = github_repo(root) or (None, None)
+    for token in github_tokens(owner, name) if owner else ():
+        try:
+            i = http_json(f"https://api.github.com/repos/{owner}/{name}/issues/{number}", github_headers(token))
+            return None if "pull_request" in i else github_item(i, owner, name, root)
+        except urllib.error.HTTPError as e:
+            if e.code not in (401, 403, 404):
+                return None
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+            return None
+    return None
+
+
 def github_issues(root, names=()):
     """Open issues of root's GitHub repo: all of them when your account owns it, else those assigned to you; and how
     those that worktrees are named after ended. None when it isn't on GitHub or there's no credential for it."""
@@ -210,7 +239,7 @@ def github_issues(root, names=()):
     owner, name = repo
     refused = None
     for token in github_tokens(owner, name):
-        h = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        h = github_headers(token)
         try:
             login, done = github_login(owner, name, h, numbers_by_prefix(names).get("GH", []))
             mine = "" if login.lower() == owner.lower() else f"&assignee={login}"
@@ -225,13 +254,7 @@ def github_issues(root, names=()):
             refused = e
             continue
         found = sorted((i for i in found if "pull_request" not in i), key=lambda i: (milestone_order(i), i["number"]))
-        return [{
-            "ref": f"github:{owner}/{name}#{i['number']}", "key": f"GH-{i['number']}", "label": f"#{i['number']}",
-            "number": i["number"], "title": plain(i["title"]), "url": i["html_url"], "status": "open", "stage": "unstarted",
-            "labels": [x["name"] for x in i.get("labels", [])], "updated": iso_ms(i["updated_at"]),
-            "group": f"github:{root}", "heading": os.path.basename(root), "note": "GitHub", "root": root,
-            **(milestone_fields(m) if (m := open_milestone(i)) else {}),
-        } for i in found], done
+        return [github_item(i, owner, name, root) for i in found], done
     if refused:
         raise refused
     return None
@@ -356,6 +379,12 @@ def done_issue(cache, name, root):
     # GH-5 is that repo's issue 5, and only a Linear team's where the repo has no GitHub issues.
     own = sources.get(f"github:{root}") if name.startswith("GH-") else None
     return ((own or sources.get("linear") or {}).get("done") or {}).get(name)
+
+
+def titled(cache, root):
+    """key -> issue for what a worktree in root can be named after: Linear's, and its own repo's on GitHub."""
+    sources = cache.get("sources", {})
+    return {i["key"]: i for sid in ("linear", f"github:{root}") for i in (sources.get(sid) or {}).get("items", [])}
 
 
 def branch_type(issue, types):

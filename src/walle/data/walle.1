@@ -510,76 +510,84 @@ A narrow terminal drops the weekly limit first, then
 .Ql Ctrl-A \&[ .
 .Sh WORKTREES
 .Sq t
-in the list opens a form in the middle of the workspace:
-.Bl -enum
-.It
-A ticket or name, like
+in the list opens a form in the middle of the workspace, with all its fields on
+one screen.
+tab goes to the next field and ⇧tab back,
+⏎ creates the worktree from any of them, and esc closes the form.
+A ticket and ⏎ are enough: the other fields fill themselves in.
+.Bl -tag -width Ds
+.It Ticket or name
+Like
 .Ql ABC-123 ,
 .Ql ABC-123 login page
 or
 .Ql try parser .
-Below it you see the folder
-.Pq Pa .worktrees/ABC-123 ,
-the branch it would use, and the base a new branch starts from: the default
-branch of
+A ticket on its own takes the title of its issue along when walle has it from
+the Issues tab, so
+.Ql GH-12
+becomes
+.Ql feature/GH-12-fix-login-crash .
+A GitHub issue that isn't there, like one assigned to someone else, is asked for
+once you stop typing, if walle has a credential for the repo;
+⏎ doesn't wait for it.
+.It Branch
+The type of a new branch, then its name.
+On the type, all types show below: ← → or a first letter picks
+one, the same letter again the next type that starts with it.
+It's
+.Ql bugfix
+for an issue labelled as a bug, else the first type
+.Pq Ev WALLE_BRANCH_TYPES .
+The name follows the first field until you edit it; emptied, it follows again.
+For a one-off type, type it with its
+.Ql / ,
+like
+.Ql spike/ABC-123 ;
+⌫ at the start of the name removes the type.
+↑ (or Home) jumps to the start of the text, ↓ (or End) to its end.
+.It Base
+Where a new branch starts: the default branch of
 .Ql origin ,
 like
-.Ql origin/main .
+.Ql origin/main ,
+or
+.Ql HEAD
+without one.
+Any branch, tag or commit will do; ↑ ↓ go through the branches
+with the typed text in their name.
+The new branch doesn't track it.
+.El
+.Pp
 walle fetches
 .Ql origin
-meanwhile.
-.It
-⏎ first checks the folder: if it already exists, ⏎ again opens a new Claude
-there.
-Otherwise walle looks for branches, locally and on
-.Ql origin :
-for a ticket, any with
+meanwhile, and looks for branches there and locally: for a ticket, any with
 .Ql ABC-123
 in its name; for a name,
 .Ql try-parser
 under any type, like
 .Ql chore/try-parser .
-A single one is used right away.
-With several, or one checked out in another worktree, you pick one (that
-worktree opens instead) or a new branch.
-.It
-For a new branch: its type
-.Po
-.Ql feature ,
-.Ql bugfix ,
-.Ql hotfix ,
-.Ql chore ,
-.Ql release ;
-← → or the first letter
-.Pc ,
-then its name, filled in as
-.Ql bugfix/ABC-123-
-for you to finish.
-All of it can be changed there: esc goes back to the type and keeps the rest,
-and for a one-off type, ↑ (or Home) jumps to the start for
-.Ql spike/
-or
-.Ql me/ ;
-↓ (or End) jumps to the end.
-.It
-The worktree is made, and Claude starts on the right, named after the branch:
+A single one is used instead of a new one, unless you then pick a type or edit
+the branch.
+With several, or one checked out in another worktree, ⏎ lets you pick
+one (that worktree opens instead) or a new branch.
+If the folder already exists, ⏎ opens a new Claude there.
+.Pp
+Once the worktree is made, Claude starts on the right, named after the branch:
 .Ql ABC-123: Fix Crash on Login ,
 or
 .Ql Try Parser
 for a name.
 For a ticket, its first message asks it to read the ticket
 .Pq Ev WALLE_TICKET_PROMPT .
-A problem shows in red in the form: fix it and press ⏎ again, or Esc to
-go back.
-.El
+A problem shows in red in the form: fix it and press ⏎ again.
 .Pp
-Both fields take only letters, digits,
+The first field takes only letters, digits,
 .Ql -
 and
-.Ql _
-(the branch name
+.Ql _ ,
+the branch
 .Ql /
-too); a space becomes
+too; a space becomes
 .Ql - .
 .Pp
 Under the hood walle creates
@@ -737,6 +745,7 @@ for an issue labelled as a bug, and a first message asking Claude to read the
 issue (the ticket for Linear, its URL for GitHub;
 .Ev WALLE_TICKET_PROMPT
 applies).
+⏎ again creates it.
 A GitHub issue's repo is known; for a Linear team walle asks once which repo
 its issues go in and remembers it with
 .Ql git config walle.linearTeam APP

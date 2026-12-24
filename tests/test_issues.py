@@ -348,6 +348,45 @@ def test_the_form_gets_the_key_and_the_first_words_of_the_title():
     assert issues.branch_type({**issue, "labels": []}, ["feature", "bugfix"]) == "feature"
 
 
+def test_titled_finds_linears_issues_and_the_repos_own_github_ones():
+    def source(*keys, title):
+        return {"items": [{"key": k, "title": title} for k in keys]}
+
+    cache = {"sources": {"github:/x/app": source("GH-1", title="here"), "github:/x/other": source("GH-1", "GH-2", title="other"),
+                         "linear": source("APP-1", "GH-1", title="linear")}}
+    assert {k: i["title"] for k, i in issues.titled(cache, "/x/app").items()} == {"APP-1": "linear", "GH-1": "here"}
+
+
+def test_one_github_issue_is_asked_for_with_the_credential_that_works(monkeypatch, repo):
+    git(repo, "remote", "set-url", "origin", "https://github.com/me/app.git")
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["work", "personal"]))
+
+    def answer(url, headers, body=None, pages=1):
+        assert url == "https://api.github.com/repos/me/app/issues/2"
+        if headers["Authorization"] == "Bearer work":
+            raise refused(404)
+        return github_issue(2)
+
+    monkeypatch.setattr(issues, "http_json", answer)
+    found = issues.github_titled(str(repo), 2)
+    assert (found["key"], found["number"], found["title"], found["labels"]) == ("GH-2", 2, "Issue 2", ["bug"])
+
+
+@pytest.mark.parametrize("answer", [github_issue(2, pr=True), refused(404), refused(500), urllib.error.URLError("offline"), [], {}])
+def test_a_github_issue_that_cannot_be_had_is_none(http, monkeypatch, repo, answer):
+    git(repo, "remote", "set-url", "origin", "https://github.com/me/app.git")
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
+    http[0]["https://api.github.com/repos/me/app/issues/2"] = answer
+    assert issues.github_titled(str(repo), 2) is None
+
+
+def test_no_github_issue_is_asked_for_without_a_github_remote_or_a_credential(http, monkeypatch, repo):
+    monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter([]))
+    assert issues.github_titled(str(repo), 2) is None
+    git(repo, "remote", "set-url", "origin", "https://github.com/me/app.git")
+    assert issues.github_titled(str(repo), 2) is None and not http[1]
+
+
 def test_a_linear_team_remembers_its_repo(repo):
     assert issues.team_roots({"app": str(repo)}) == {}
     issues.remember_team("APP", str(repo))
