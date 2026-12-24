@@ -70,6 +70,30 @@ in green when its work is in the default branch of
 otherwise it shows
 .Sq gone ,
 and its branch may hold the only copy of its commits.
+While the list runs in the workspace, it asks
+.Sq origin
+every 3 minutes whether the branches checked out in each repo are still there,
+so the mark comes a little over 3 minutes after the merge at most, later when a
+host doesn't answer.
+Once one was deleted, walle fetches the default branch and drops
+.Ql origin/<branch> ;
+your other branches of
+.Sq origin
+stay as you last fetched them, so
+.Ql git push --force-with-lease
+still protects them.
+The default branch and branches you haven't pushed aren't asked about, nor is a
+repo where git doesn't know the default branch;
+.Ql git remote set-head origin -a
+sets it.
+Git and ssh can't ask for a password or passphrase there: without a stored one,
+or offline, the check is skipped.
+If your key or ssh agent wants a touch or an approval each time, your credential
+helper opens a window of its own, or the connection is metered,
+.Ql git config walle.checkOrigin false
+turns the check off for one repo, and with
+.Ql --global
+for all.
 A worktree named after an issue that is done or closed shows
 .Sq done ,
 unless it already shows

@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,25 @@ def git(cwd, *args, timeout=120):
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", f"git {args[0]} timed out")
+
+
+def quiet_git(root, *args, timeout=30):
+    """git() for the background. Where it would ask for a password it fails instead: in a session of its own neither
+    git nor ssh has a terminal, and the settings rule out the windows they would open."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS_REQUIRE": "never", "LC_ALL": "C"}
+    with subprocess.Popen(["git", "-C", root, "-c", "credential.interactive=false", *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", env=env,
+                          start_new_session=True) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # The whole group, so its ssh goes too; not SIGKILL, which would leave git's lock files behind.
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except OSError:  # git is done already, and only something it left behind still holds its output
+                pass
+            return subprocess.CompletedProcess(args, 124, "", f"git {args[0]} timed out")
+    return subprocess.CompletedProcess(args, p.returncode, out, err)
 
 
 def repo_root(path):
@@ -176,6 +196,34 @@ def fetch_origin(root):
     if not has_origin(root):
         return None
     return git(root, "fetch", "-q", "--prune", "origin", timeout=60).returncode == 0
+
+
+def prune_deleted(root):
+    """Drop origin's refs of checked-out branches that were deleted there, once its default branch is fetched to see if
+    they're merged; True when it dropped any. A dry run asks: it gets only those branches from the host (ls-remote gets
+    all). The other refs stay, as moving them unseen would defeat `git push --force-with-lease`."""
+    refs = quiet_git(root, "for-each-ref", "--format=%(refname)%09%(symref)%09%(upstream)%09%(upstream:remotename)%09"
+                     "%(upstream:remoteref)%09%(worktreepath)", "refs/heads", "refs/remotes/origin").stdout
+    rows = [line.split("\t", 5) for line in refs.splitlines()]
+    default = next((target for ref, target, *_ in rows if ref == "refs/remotes/origin/HEAD"), "")
+    known = {ref for ref, *_ in rows} - {default}
+    branches = {there: upstream for _, _, upstream, remote, there, folder in rows
+                if folder and remote == "origin" and upstream in known}
+    if not default or not branches or git(root, "config", "--type=bool", "walle.checkOrigin", timeout=10).stdout.strip() == "false":
+        return False
+    fetch = ("fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance")
+    dropped = False
+    while branches:
+        # Git names only the first one missing.
+        missing = re.search(r"couldn't find remote ref (\S+)", quiet_git(root, *fetch, "--dry-run", "origin", *branches).stderr)
+        upstream = missing and branches.pop(missing[1], None)
+        if not upstream:
+            break
+        if not dropped and quiet_git(root, *fetch, "origin", default.replace("refs/remotes/origin/", "refs/heads/", 1),
+                                     timeout=300).returncode:
+            break
+        dropped = git(root, "update-ref", "-d", upstream, timeout=10).returncode == 0 or dropped
+    return dropped
 
 
 def base_of(root):

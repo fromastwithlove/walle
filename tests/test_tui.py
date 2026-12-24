@@ -1,5 +1,7 @@
 import curses
 import re
+import threading
+import time
 
 import pytest
 
@@ -164,7 +166,7 @@ def press(monkeypatch, tmp_path):
     for name, value in {"in_tmux": lambda: False, "all_sessions": lambda: sessions, "agents_error": lambda: None,
                         "project_roots": lambda s: {"my-app": str(tmp_path)}, "listed_worktrees": lambda r: {},
                         "load_cache": lambda: cache, "refresh_issues": lambda r, c: cache, "known_repos": lambda s: {},
-                        "team_roots": lambda r: {}, "git_state": lambda cwd: None, "detect": lambda: "dark"}.items():
+                        "team_roots": lambda r: {}, "git_state": lambda cwd: None, "prune_deleted": lambda root: False, "detect": lambda: "dark"}.items():
         monkeypatch.setattr(tui, name, value)
     monkeypatch.setattr(curses, "curs_set", lambda n: None)
     monkeypatch.setattr(curses, "has_colors", lambda: False)
@@ -209,6 +211,46 @@ def test_a_reload_keeps_the_sessions_and_their_number(press):
     press("r")
     assert "Bug one" in press.shots[1] and "Looking for" not in press.shots[1]
     assert press.shots[1].splitlines()[0].split() == ["Sessions", "5", "Issues", "3"]
+
+
+def test_the_list_checks_each_repo_for_deleted_branches_without_waiting_for_it(press, monkeypatch, tmp_path):
+    checked, go, done = [], threading.Event(), threading.Event()
+
+    def check(root):
+        go.wait(10)
+        checked.append(root)
+        if len(checked) == 2:
+            done.set()
+        raise OSError("one repo's trouble isn't the next one's")
+    monkeypatch.setattr(tui, "project_roots", lambda s: {"my-app": str(tmp_path), "other": str(tmp_path / "other")})
+    monkeypatch.setattr(tui, "prune_deleted", check)
+    press("r")
+    assert "Bug one" in press.shots[1] and not checked
+    go.set()
+    assert done.wait(10) and checked == [str(tmp_path), str(tmp_path / "other")]
+
+
+def test_a_row_says_merged_as_soon_as_its_branch_was_found_deleted(press, monkeypatch, tmp_path):
+    drawn, gone = threading.Event(), threading.Event()
+
+    def check(root):
+        drawn.wait(10)
+        gone.set()
+        return True
+
+    def look(self):
+        time.sleep(0.02)
+        self.shots.append(self.text())
+        if "GH-1  ✎1" in self.shots[-1]:
+            drawn.set()
+        return "q" if "GH-1  ✎1  merged" in self.shots[-1] or len(self.shots) > 200 else "j"
+    monkeypatch.setattr(tui, "git_state", lambda cwd: {**CLEAN, "branch": "GH-1", "modified": 1, "upstream": True, "ahead": 0,
+                                                       "behind": 0, "gone": gone.is_set()})
+    monkeypatch.setattr(tui, "merged", lambda cwd, branch: True)
+    monkeypatch.setattr(tui, "prune_deleted", check)
+    monkeypatch.setattr(Screen, "get_wch", look)
+    press("")
+    assert "GH-1  ✎1  merged" in press.shots[-1]
 
 
 def test_the_warning_that_claude_agents_failed_shows_after_the_first_load(press, monkeypatch):

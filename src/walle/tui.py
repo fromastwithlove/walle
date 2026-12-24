@@ -23,7 +23,7 @@ from .issues import (
     rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
 from .theme import DATA, Questions, chosen, detect, next_key, theme_of
-from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, merged, repo_root, ticket_prompt
+from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, merged, prune_deleted, repo_root, ticket_prompt
 from .workspace import (
     ask_past_tmux, close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names,
     tmux, tmux_open, tmux_panes
@@ -36,6 +36,7 @@ REFRESH = 10
 # Seconds between git checks of the selected row's folder, and of the other worktrees in sight: `git status` takes about
 # half a second of CPU in a big repo.
 GIT_REFRESH, GIT_RESTING = 5, 30
+ORIGIN_REFRESH = 180  # s between looks for branches deleted on origin: a network call for each repo with a pushed branch
 POLL = 100  # ms between looks at what the worker swapped in, while no key comes
 # What the worker reads into the list's data; nothing else changes them.
 LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside", "asked", "entered",
@@ -334,7 +335,7 @@ def tui():
 
     view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
             "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "issue_roots": {}, "fetching": False,
-            "issues_due": 0, "folds": {},
+            "issues_due": 0, "origins_due": 0, "folds": {},
             "jumped": (None, None)}  # on the Issues tab: the row ! left selected, and where its round is
     palette = {}
     tmux_mode = in_tmux()
@@ -412,6 +413,7 @@ def tui():
                 publish(live, asked if loaded else None)
                 if loaded:
                     fetch_issues()
+                    check_origins()
             except Exception:
                 view["msg"] = f"Something went wrong; details in {log_error()}"
 
@@ -434,6 +436,22 @@ def tui():
                 log_error()
             finally:
                 view["issues_due"], view["fetching"] = time.time() + ISSUES_REFRESH, False
+        threading.Thread(target=work, daemon=True).start()
+
+    def check_origins():
+        """Look in the background for branches deleted on origin, one repo after the other; its rows then check git again."""
+        if time.time() < view["origins_due"]:
+            return
+        view["origins_due"], roots = float("inf"), list(view["roots"].values())
+
+        def work():
+            for root in roots:
+                try:
+                    if prune_deleted(root):
+                        git_cache.update({cwd: (g, 0) for cwd, (g, _) in list(git_cache.items()) if cwd.startswith(root)})
+                except Exception:
+                    log_error()
+            view["origins_due"] = time.time() + ORIGIN_REFRESH
         threading.Thread(target=work, daemon=True).start()
 
     def issue_root(i):
@@ -969,6 +987,7 @@ def tui():
         load(live)
         publish(live)
         fetch_issues()
+        check_origins()
         threading.Thread(target=worker, daemon=True).start()
         try:
             while True:
