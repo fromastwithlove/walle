@@ -194,20 +194,41 @@ def checked_out(root):
     return out
 
 
-def lookup(root, spec):
-    """Branches that belong to spec, local ones first: [{"name", "remote" (to track, or None), "worktree" (where
-    it's checked out, or None)}]. Origin's are only as fresh as the last fetch."""
+def read_refs(root):
+    """The repo's branches at once: {"local", "remote" (origin's, without origin/), "base" (as base_of), "where"
+    (as checked_out)}. Origin's are only as fresh as the last fetch."""
+    refs = {"local": [], "remote": [], "base": "HEAD", "where": checked_out(root)}
+    out = git(root, "for-each-ref", "--format=%(refname) %(symref)", "refs/heads", "refs/remotes/origin", timeout=10).stdout
+    for line in out.splitlines():
+        ref, target = line.split(" ", 1)
+        if ref == "refs/remotes/origin/HEAD":
+            refs["base"] = target.replace("refs/remotes/", "", 1) or "HEAD"
+        elif ref.startswith("refs/heads/"):
+            refs["local"].append(ref[11:])
+        else:
+            refs["remote"].append(ref[20:])
+    return refs
+
+
+def branch_entry(refs, name):
+    """{"name", "remote" (to track, or None), "worktree" (where it's checked out, or None)} of a branch that exists,
+    a local one before origin's, else None."""
+    if name in refs["local"]:
+        return {"name": name, "remote": None, "worktree": refs["where"].get(name)}
+    return {"name": name, "remote": f"origin/{name}", "worktree": None} if name in refs["remote"] else None
+
+
+def matching(refs, spec):
+    """The branches that belong to spec, local ones first, as branch_entry gives them."""
     if spec["ticket"]:
-        hit = re.compile(rf"(?<![A-Za-z0-9]){re.escape(spec['ticket'])}(?!\d)", re.I)
-        match = lambda b: bool(hit.search(b))
+        hit = re.compile(rf"(?<![A-Za-z0-9]){re.escape(spec['ticket'])}(?!\d)", re.I).search
     else:
-        match = lambda b: b.rsplit("/", 1)[-1] == spec["branch"]
-    local = [b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads", timeout=10).stdout.split() if match(b)]
-    remote = [b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin", timeout=10).stdout.split()
-              if b not in ("origin/HEAD", "origin") and match(b.split("/", 1)[1]) and b.split("/", 1)[1] not in local]
-    where = checked_out(root) if local else {}
-    return ([{"name": b, "remote": None, "worktree": where.get(b)} for b in local]
-            + [{"name": b.split("/", 1)[1], "remote": b, "worktree": None} for b in remote])
+        hit = lambda b: b.rsplit("/", 1)[-1] == spec["branch"]
+    return [branch_entry(refs, b) for b in dict.fromkeys(filter(hit, refs["local"] + refs["remote"]))]
+
+
+def lookup(root, spec):
+    return matching(read_refs(root), spec)
 
 
 def valid_branch(root, name):
@@ -251,7 +272,8 @@ def link_bundle(root, wt):
 
 
 def add_worktree(root, spec, branch, notes, base=None):
-    """git worktree add <root>/.worktrees/<name> with branch: a lookup() entry, or the name of a new branch."""
+    """git worktree add <root>/.worktrees/<name> with branch: a branch_entry, or the name of a new branch,
+    which starts from base (default: base_of)."""
     wt = Path(root) / ".worktrees" / spec["name"]
     if isinstance(branch, str):
         name = branch
@@ -262,6 +284,8 @@ def add_worktree(root, spec, branch, notes, base=None):
             args = ["--track", "-b", name, str(wt), f"origin/{name}"]
             notes.append(f"Branch {name}, tracking origin/{name}.")
         else:
+            if base and git(root, "rev-parse", "-q", "--verify", f"{base}^{{commit}}").returncode:
+                raise WalleError(f"No branch, tag or commit {base} to start from.")
             base = base or base_of(root)
             args = ["--no-track", "-b", name, str(wt), base]
             notes.append(f"New branch {name} from {base}.")

@@ -7,8 +7,8 @@ from conftest import commit, git
 from walle import worktrees
 from walle.common import WalleError, size
 from walle.worktrees import (
-    branch_types, clean_branch, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec, session_label,
-    ticket_prompt, title_case
+    add_worktree, branch_types, clean_branch, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec,
+    read_refs, session_label, ticket_prompt, title_case
 )
 
 
@@ -218,6 +218,22 @@ def test_lookup_finds_a_name_under_any_type(repo):
     git(repo, "branch", "try-parser-two")
     assert [b["name"] for b in lookup(str(repo), parse_spec("try parser"))] == ["chore/try-parser"]
     assert lookup(str(repo), parse_spec("nothing")) == []
+
+
+def test_refs_are_read_with_the_base_and_where_they_are_in_two_processes(repo, monkeypatch):
+    git(repo, "worktree", "add", "-q", "-b", "chore/x", str(repo.parent / "elsewhere"))
+    ran, run = [], worktrees.subprocess.run
+    monkeypatch.setattr(worktrees.subprocess, "run", lambda argv, **kw: ran.append(argv) or run(argv, **kw))
+    refs = read_refs(str(repo))
+    assert len(ran) == 2
+    assert refs == {"local": ["chore/x", "main"], "remote": ["main"], "base": "origin/main",
+                    "where": {"main": str(repo), "chore/x": str(repo.parent / "elsewhere")}}
+
+
+def test_a_base_that_is_no_commit_is_refused_before_anything_is_made(repo):
+    with pytest.raises(WalleError, match="nowhere"):
+        add_worktree(str(repo), parse_spec("ABC-1"), "feature/ABC-1", [], "nowhere")
+    assert git(repo, "branch", "--list", "feature/*") == ""
 
 
 # ---------- clean ----------

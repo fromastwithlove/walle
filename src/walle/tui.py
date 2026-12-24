@@ -56,7 +56,7 @@ HELP = [
         ("⏎  o", "open on the right; on a project or worktree, new Claude there"),
         ("n", "new Claude in that folder"),
         ("!", "next session that needs you, on the right; again, the one after"),
-        ("t", "new worktree in that repo: ticket or name, then its branch; Claude in it"),
+        ("t", "new worktree in that repo, with Claude in it: a ticket or name and ⏎; tab for its branch and base"),
         ("s", "shell in that folder: cd anywhere, then run claude"),
         ("x", "close a running session"),
         ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),

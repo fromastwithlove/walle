@@ -59,7 +59,7 @@ To uninstall, run `walle uninstall`: it lists what walle left (the workspace, it
 ## Quick start
 
 1. `walle` in a repo opens the workspace. Run it again later to come back.
-2. `t` and a ticket like `ABC-123`: walle finds or creates its branch, makes `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. Or press `tab` and `⏎` on one of your issues.
+2. `t`, a ticket like `ABC-123` and `⏎`: walle finds or creates its branch, makes `<repo>/.worktrees/ABC-123`, and starts Claude there with a first message to read the ticket. `tab` in the form changes the branch or what it starts from. Or press `tab` in the list and `⏎` on one of your issues.
 3. Start another one the same way, and go do something else. When a Claude needs you, its name shows `!` in the status bar.
 4. `⇧→` to answer it, `⇧←` back to the list, `⏎` to open another session.
 5. Once the worktree shows `merged`, or `done` for its issue, `⌫` on it removes it.
