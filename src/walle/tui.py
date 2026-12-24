@@ -655,6 +655,7 @@ def tui():
         shown_ref = next((ref for ref, pane in view.get("pane_of", {}).items() if beside and pane == beside), None)
         # Header: the search line while typing; else the tabs with their counts, and a kept search on the row below
         issues_tab = view["tab"] == "issues"
+        loading = "checked" not in view  # load() sets it, so it's missing until the first one is in
         count = sum(len(x["issues"]) if x.get("folded") else x["row"] in ("session", "issue") for x in items)
         cursor = None
         if view["typing"] is not None:
@@ -667,11 +668,12 @@ def tui():
         else:
             total = sum(len(s.get("items", [])) for s in view["issues"]["sources"].values())
             x = 1
-            for name, n, active in (("Sessions", len(view["all"]) if issues_tab else count, not issues_tab),
+            for name, n, active in (("Sessions", "" if loading else len(view["all"]) if issues_tab else count, not issues_tab),
                                     ("Issues", count if issues_tab else total, issues_tab)):
                 stdscr.addnstr(0, x, name, max(0, w - 1 - x), C["title"] if active else C["muted"])
-                stdscr.addnstr(0, x + len(name), f" {n}", max(0, w - 1 - x - len(name)), C["muted"])
-                x += len(name) + len(str(n)) + 4
+                number = f" {n}".rstrip()
+                stdscr.addnstr(0, x + len(name), number, max(0, w - 1 - x - len(name)), C["muted"])
+                x += len(name) + len(number) + 3
             if view["query"]:
                 clear = [("esc", C["key"]), (" clear", C["label"])]
                 right = w - 1 - sum(len(t) for t, _ in clear)
@@ -920,7 +922,7 @@ def tui():
             elif issues_tab:
                 empty = "Looking for issues…" if view["fetching"] else "No issues. Setting up Linear and GitHub: walle help"
             else:
-                empty = "No sessions."
+                empty = "Looking for sessions…" if loading else "No sessions."
             stdscr.addnstr(body_top, 2, empty, w - 3, C["muted"])
         for n, row in enumerate(details):
             x = 1
@@ -962,12 +964,10 @@ def tui():
         if curses.has_colors():
             curses.use_default_colors()
         palette.update(make_palette(curses, view["theme"]))
-        view["msg"] = "Loading…"
         draw(stdscr, [])
         live = {}
         load(live)
         publish(live)
-        view["msg"] = ""
         fetch_issues()
         threading.Thread(target=worker, daemon=True).start()
         try:

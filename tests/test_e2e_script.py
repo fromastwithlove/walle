@@ -10,8 +10,7 @@ pytestmark = pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
 def test_start_runs_walle_on_its_own_server_in_a_folder_that_stop_removes(e2e):
     assert e2e("start").returncode == 0
     folder = Path(e2e.state.read_text().strip())
-    assert e2e("wait", "Sessions").returncode == 0
-    assert "No sessions." in e2e("screen").stdout
+    assert e2e("wait", "No sessions.").returncode == 0
     assert (folder / "e2e").is_socket()
     assert [p.name for p in (folder / f"tmux-{os.getuid()}").iterdir()] == ["walle"]
     assert e2e("tmux", "has-session", "-t", "=walle").returncode == 0
@@ -40,7 +39,7 @@ def test_a_start_that_fails_leaves_nothing(e2e, tmp_path):
 
 def test_wait_gives_up_and_shows_the_screen(e2e):
     e2e("start")
-    e2e("wait", "Sessions")
+    e2e("wait", "No sessions.")
     out = e2e("wait", "-t", "1", "text that never shows")
     assert out.returncode == 1
     assert "No sessions." in out.stderr

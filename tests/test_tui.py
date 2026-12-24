@@ -114,10 +114,10 @@ def test_help_rows_go_to_two_shorter_columns_of_whole_sections_when_two_fit():
 
 
 class Screen:
-    """A terminal that presses keys as soon as the list asks for one, and keeps what was drawn before each."""
+    """A terminal that presses keys as soon as the list asks for one, and keeps what was drawn before each, and the first frame."""
 
     def __init__(self, keys):
-        self.keys, self.shots, self.rows = list(keys), [], {}
+        self.keys, self.shots, self.rows, self.first = list(keys), [], {}, None
 
     def getmaxyx(self):
         return 40, 160
@@ -129,8 +129,14 @@ class Screen:
         row = self.rows.get(y, "").ljust(x)
         self.rows[y] = row[:x] + text[:n] + row[x + len(text[:n]):]
 
+    def text(self):
+        return "\n".join(row for _, row in sorted(self.rows.items()))
+
+    def refresh(self):
+        self.first = self.first or self.text()
+
     def get_wch(self):
-        self.shots.append("\n".join(row for _, row in sorted(self.rows.items())))
+        self.shots.append(self.text())
         return self.keys.pop(0)
 
     def __getattr__(self, name):
@@ -169,7 +175,7 @@ def press(monkeypatch, tmp_path):
         screen = Screen([*keys, "q"])
         monkeypatch.setattr(curses, "wrapper", lambda f: f(screen))
         tui.tui()
-        run.shots = screen.shots
+        run.shots, run.first = screen.shots, screen.first
         out = []
         for key, shot in zip(keys, screen.shots[1:]):
             if key == "!":
@@ -179,6 +185,36 @@ def press(monkeypatch, tmp_path):
         return out
     run.issues = issues
     return run
+
+
+def test_the_list_says_it_is_looking_for_sessions_until_they_are_in(press):
+    press("")
+    assert "Looking for sessions…" in press.first
+    assert "No sessions." not in press.first and "Loading" not in press.first
+    assert press.first.splitlines()[0].split() == ["Sessions", "Issues", "3"]
+    assert "Looking for" not in press.shots[0] and "Bug one" in press.shots[0]
+    assert press.shots[0].splitlines()[0].split() == ["Sessions", "5", "Issues", "3"]
+
+
+def test_the_list_says_there_are_no_sessions_once_it_knows(press, monkeypatch):
+    monkeypatch.setattr(tui, "all_sessions", lambda: [])
+    monkeypatch.setattr(tui, "project_roots", lambda s: {})
+    press("")
+    assert "Looking for sessions…" in press.first and "No sessions." not in press.first
+    assert "No sessions." in press.shots[0] and "Looking for" not in press.shots[0]
+    assert press.shots[0].splitlines()[0].split() == ["Sessions", "0", "Issues", "3"]
+
+
+def test_a_reload_keeps_the_sessions_and_their_number(press):
+    press("r")
+    assert "Bug one" in press.shots[1] and "Looking for" not in press.shots[1]
+    assert press.shots[1].splitlines()[0].split() == ["Sessions", "5", "Issues", "3"]
+
+
+def test_the_warning_that_claude_agents_failed_shows_after_the_first_load(press, monkeypatch):
+    monkeypatch.setattr(tui, "agents_error", lambda: "unknown command 'agents'")
+    press("")
+    assert "claude agents failed: unknown command 'agents'" in press.shots[0]
 
 
 def test_bang_on_the_issues_tab_goes_down_the_issues_and_then_to_the_sessions_without_one(press):
