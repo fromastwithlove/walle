@@ -372,7 +372,10 @@ def test_one_github_issue_is_asked_for_with_the_credential_that_works(monkeypatc
     assert (found["key"], found["number"], found["title"], found["labels"]) == ("GH-2", 2, "Issue 2", ["bug"])
 
 
-@pytest.mark.parametrize("answer", [github_issue(2, pr=True), refused(404), refused(500), urllib.error.URLError("offline"), [], {}])
+# Named, as pytest can't name an HTTPError without a body on Python 3.9.
+@pytest.mark.parametrize("answer", [
+    github_issue(2, pr=True), refused(404), refused(500), urllib.error.URLError("offline"), [], {}
+], ids=["pull request", "404", "500", "offline", "list", "empty"])
 def test_a_github_issue_that_cannot_be_had_is_none(http, monkeypatch, repo, answer):
     git(repo, "remote", "set-url", "origin", "https://github.com/me/app.git")
     monkeypatch.setattr(issues, "github_tokens", lambda owner, name: iter(["t"]))
