@@ -20,8 +20,8 @@ from .sessions import (
     why_kept
 )
 from .issues import (
-    REFRESH as ISSUES_REFRESH, branch_type, done_issue, known_repos, load_cache, progress, refresh as refresh_issues, remember_team,
-    rows as issue_rows, team_roots, until, worktree_name, worktree_of
+    REFRESH as ISSUES_REFRESH, branch_type, days_until, done_issue, due_in, known_repos, load_cache, progress, refresh as refresh_issues,
+    remember_team, rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
 from .theme import DATA, Questions, chosen, detect, next_key, theme_of
 from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, merged, prune_deleted, repo_root, ticket_prompt
@@ -186,10 +186,15 @@ STAGE_ROLES = {"started": "cost", "completed": "done"}
 PRIORITIES = {1: ("⇈", "urgent", "error"), 2: ("↑", "high", "note"), 3: ("=", "medium", "muted"), 4: ("↓", "low", "muted")}
 
 
-def ends_role(ms, past="muted"):
-    """The colour role of a cycle's end or a milestone's due date: green, orange from 3 days left, red on the last day."""
+def days_role(days):
+    """The colour role of what ends in that many days: green, orange from 3 days left, red on the last day and after."""
+    return "error" if days < 1 else "note" if days < 4 else "success"
+
+
+def ends_role(ms):
+    """The colour role of a cycle's end, muted once it's over."""
     left = (ms or 0) / 1000 - time.time()
-    return past if left <= 0 else "error" if left < 86400 else "note" if left < 4 * 86400 else "success"
+    return days_role(left / 86400) if left > 0 else "muted"
 
 
 def status_look(issue):
@@ -653,7 +658,9 @@ def tui():
         if cur.get("milestone"):
             status += [("  ", C["rule"]), ("⚑ ", C["muted"]), (cur["milestone"], C["soft"])]
             if cur.get("due"):
-                status += [(" ", C["rule"]), (until(cur["due"], "due", "overdue"), C[ends_role(cur["due"], "error")])]
+                days = days_until(cur["due"])
+                due = due_in(days)
+                status += [(" ", C["rule"]), (due if due == "overdue" else f"due {due}", C[days_role(days)])]
         root, (folder, _) = issue_root(cur), issue_session(cur)
         # The repo its worktree goes in: green until it exists; ? when ⏎ will ask.
         where = [("⑂ ", C["tag"] if folder else C["success"]), (os.path.basename(root) if root else "?", C["text"])]
@@ -858,8 +865,8 @@ def tui():
                 title = fit(s["title"], w - 8, selected)
                 stdscr.addnstr(y, 7, title, w - 8, C["project"])
                 x = 7 + len(title)
-                for text, attr in ((until(s["due"], "", "overdue") if s.get("due") else "", C[ends_role(s.get("due"), "error")]),
-                                   (progress(s), C["muted"])):
+                due = [(due_in(days := days_until(s["due"])), C[days_role(days)])] if s.get("due") else []
+                for text, attr in (*due, (progress(s), C["muted"])):
                     if text and x + 2 + len(text) <= w - 1:
                         stdscr.addnstr(y, x + 2, text, len(text), attr)
                         x += 2 + len(text)

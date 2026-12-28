@@ -1,11 +1,14 @@
 import json
 import re
+import time
 import urllib.error
+from datetime import datetime
 
 import pytest
 
 from conftest import git
 from walle import cli, issues, sessions
+from walle.tui import days_role
 from walle.worktrees import ticket_prompt
 
 
@@ -112,7 +115,7 @@ def test_github_issues_go_by_open_milestone_due_soonest_then_undated_oldest_then
     answers["https://api.github.com/repos/me/app/issues"] = [{**github_issue(n), "milestone": m} for n, m in found]
     got, _ = issues.github_issues(str(repo))
     assert [i["number"] for i in got] == [5, 7, 3, 2, 8, 4, 1, 6]
-    assert (got[0]["milestone"], got[0]["due"]) == ("M4", issues.iso_ms("2027-01-01T08:00:00Z"))
+    assert (got[0]["milestone"], got[0]["due"]) == ("M4", issues.iso_ms("2027-01-01T23:59:59"))
     assert got[3]["milestone"] == "M1" and got[3]["due"] is None
     assert "milestone" not in got[-1] and "milestone" not in got[-2]
 
@@ -201,13 +204,66 @@ def test_the_issues_command_prints_milestones_with_every_issue(monkeypatch, caps
         "  Later  1 of 4 done", "    #8           open         Issue 8", "  No milestone", "    #3           open         Issue 3"]
 
 
-def test_until_says_when_a_milestone_is_due(monkeypatch):
+def test_the_issues_command_says_today_for_a_milestone_and_hours_for_a_cycle(monkeypatch, capsys):
     monkeypatch.setattr(issues.time, "time", lambda: 1_000_000)
-    assert issues.until((1_000_000 + 5 * 86400) * 1000, "due", "overdue") == "due in 5d"
-    assert issues.until(999_000 * 1000, "due", "overdue") == "overdue"
-    assert issues.until((1_000_000 + 3 * 3600) * 1000) == "ends in 3h"
-    assert issues.until((1_000_000 + 4 * 86400) * 1000, "", "overdue") == "in 4d"
-    assert issues.until((1_000_000 + 60) * 1000, "", "overdue") == "today"
+    cache = planned((12, "1.2"))
+    item = cache["sources"]["github:/r/app"]["items"][0]
+    item["due"] = 1_000_000 * 1000
+    cycle = {**item, "group": "linear:APP:3", "heading": "APP", "note": "Cycle 3",
+             "ends": (1_000_000 + 3 * 3600) * 1000, "milestone": None, "plan": None}
+    cache["sources"]["linear"] = {"items": [cycle], "at": 1, "error": None}
+    monkeypatch.setattr(cli, "all_sessions", lambda: [])
+    monkeypatch.setattr(issues, "known_repos", lambda sessions: {})
+    monkeypatch.setattr(issues, "refresh", lambda roots, cached: cache)
+    cli.cmd_issues(False)
+    out = re.sub(r"\x1b\[\d*m", "", capsys.readouterr().out)
+    assert "APP  Cycle 3  ends in 3h\n" in out and "  1.2  today  1 of 4 done\n" in out
+
+
+@pytest.mark.parametrize("left, text", [
+    (-1, "ended"), (60, "ends today"), (3 * 3600, "ends in 3h"), (5 * 86400, "ends in 5d")])
+def test_until_says_when_a_cycle_ends(monkeypatch, left, text):
+    monkeypatch.setattr(issues.time, "time", lambda: 1_000_000)
+    assert issues.until((1_000_000 + left) * 1000) == text
+
+
+@pytest.fixture
+def at(monkeypatch):
+    """Sets the time zone, as POSIX writes it (UTC-1 is an hour ahead), and the local time."""
+    def set_to(zone, local):
+        monkeypatch.setenv("TZ", zone)
+        time.tzset()
+        now = datetime.fromisoformat(local).timestamp()
+        monkeypatch.setattr(time, "time", lambda: now)
+
+    yield set_to
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("zone", ["UTC0", "UTC-1", "UTC+8", "UTC-13"])
+@pytest.mark.parametrize("due_on", ["2026-12-21T00:00:00Z", "2026-12-21T08:00:00Z"])
+@pytest.mark.parametrize("local, text, role", [
+    ("2026-12-17T09:00", "in 4d", "success"), ("2026-12-18T09:00", "in 3d", "note"), ("2026-12-20T00:00", "in 1d", "note"),
+    ("2026-12-20T18:00", "in 1d", "note"), ("2026-12-21T00:00", "today", "error"), ("2026-12-21T18:00", "today", "error"),
+    ("2026-12-22T00:00", "overdue", "error"),
+])
+def test_a_milestone_is_overdue_only_once_its_due_day_is_over_where_you_are(at, zone, due_on, local, text, role):
+    at(zone, local)
+    due = issues.milestone_fields({"number": 1, "title": "1.2", "due_on": due_on})["due"]
+    days = issues.days_until(due)
+    assert (issues.due_in(days), days_role(days)) == (text, role)
+
+
+@pytest.mark.parametrize("day, local, text", [
+    ("2027-10-31", "2027-10-31T00:30", "today"),  # 25 hours long
+    ("2027-03-28", "2027-03-27T23:30", "in 1d"),  # 23 hours long
+    ("2027-03-31", "2027-03-27T23:30", "in 4d"),
+])
+def test_a_day_when_the_clocks_change_counts_as_one(at, day, local, text):
+    at("CET-1CEST,M3.5.0,M10.5.0/3", local)
+    due = issues.milestone_fields({"number": 1, "title": "1.2", "due_on": f"{day}T00:00:00Z"})["due"]
+    assert issues.due_in(issues.days_until(due)) == text
 
 
 class Page:

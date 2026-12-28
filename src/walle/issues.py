@@ -178,7 +178,9 @@ def milestone_order(issue):
 
 
 def milestone_fields(m):
-    return {"milestone": plain(m["title"]) or f"Milestone {m['number']}", "due": iso_ms(m.get("due_on")),
+    # GitHub's due date is a day, sent as a time early on it in UTC: it's over at the end of that day where you are.
+    due = iso_ms((m.get("due_on") or "")[:10] + "T23:59:59")
+    return {"milestone": plain(m["title"]) or f"Milestone {m['number']}", "due": due,
             "plan": {"url": m.get("html_url"), "about": plain(m.get("description")),
                      "open": m.get("open_issues") or 0, "closed": m.get("closed_issues") or 0}}
 
@@ -406,11 +408,23 @@ def worktree_name(issue):
     return " ".join([issue["key"]] + kept)
 
 
-def until(ms, word="ends", past="ended"):
+def until(ms):
+    """When a cycle ends."""
     s = (ms or 0) / 1000 - time.time()
     if s <= 0:
-        return past
+        return "ended"
     for unit, n in (("d", 86400), ("h", 3600)):
         if s >= n:
-            return f"{word} in {int(s // n)}{unit}".strip()
-    return f"{word} today".strip()
+            return f"ends in {int(s // n)}{unit}"
+    return "ends today"
+
+
+def days_until(ms):
+    """Days by the calendar where you are, as one can last 23 or 25 hours; negative once that day is over."""
+    from datetime import date
+    return (date.fromtimestamp(ms / 1000) - date.fromtimestamp(time.time())).days
+
+
+def due_in(days):
+    """When a milestone is due, from days_until."""
+    return "overdue" if days < 0 else f"in {days}d" if days else "today"

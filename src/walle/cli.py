@@ -108,7 +108,7 @@ def cmd_new(words, no_start, kind=None, branch=None):
 
 
 def cmd_issues(as_json):
-    from .issues import known_repos, load_cache, progress, refresh, rows, until
+    from .issues import days_until, due_in, known_repos, load_cache, progress, refresh, rows, until
     cache = refresh(known_repos(all_sessions()), load_cache())
     if as_json:
         json.dump(cache["sources"], sys.stdout)
@@ -125,7 +125,7 @@ def cmd_issues(as_json):
             print(f"\n\033[1m{r['title']}\033[0m  {r['note']}{ends}{error}")
         elif r["row"] == "milestone":
             pad = "    "
-            due = until(r["due"], "", "overdue") if r.get("due") else ""
+            due = due_in(days_until(r["due"])) if r.get("due") else ""
             print("  " + "  ".join(filter(None, [f"\033[1m{r['title']}\033[0m", due, progress(r)])))
         else:
             print(f"{pad}{r['label']:<12} {r['status'][:12]:<12} {r['title'][:70]}")

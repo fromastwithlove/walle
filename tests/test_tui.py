@@ -50,10 +50,10 @@ def test_flow_moves_a_part_that_does_not_fit_to_the_next_row_without_a_separator
     assert texts(flow(parts, 12, 3)) == ["~/projects/", "my-app"]
 
 
-@pytest.mark.parametrize("left, role", [(-60, "error"), (3600, "error"), (2 * 86400, "note"), (5 * 86400, "success")])
+@pytest.mark.parametrize("left, role", [(-60, "muted"), (3600, "error"), (2 * 86400, "note"), (5 * 86400, "success")])
 def test_ends_role_turns_orange_from_3_days_and_red_on_the_last_day(monkeypatch, left, role):
     monkeypatch.setattr("walle.tui.time.time", lambda: 1_000_000)
-    assert ends_role((1_000_000 + left) * 1000, "error") == role
+    assert ends_role((1_000_000 + left) * 1000) == role
 
 
 CLEAN = {"branch": "GH-5", "gone": False, "conflicts": 0, "staged": 0, "modified": 0, "deleted": 0, "untracked": 0}
@@ -328,6 +328,14 @@ def test_a_milestone_heading_shows_its_progress_and_below_the_list_what_it_is_fo
     assert listed(shot) == ["my-app", "❯▾ 1.2", "#1", "▸ Later", "▾ No milestone", "#3"]
     assert "▾ 1.2  1 of 3 done" in shot and "Issues 3" in shot
     assert "What 1.2 is for" in shot and "https://github.com/me/my-app/milestone/1.2" in shot
+
+
+def test_the_list_says_today_for_a_milestone_on_its_last_day(press):
+    plan(press, "1.2", "Later", None)
+    press.issues[0]["due"] = time.time() * 1000
+    press("\tjj", without=UNPLANNED)
+    shot = press.shots[-1]
+    assert "▾ 1.2  today  1 of 3 done" in shot and "⚑ 1.2 due today" in shot
 
 
 def test_a_repo_without_milestones_looks_as_before(press):
