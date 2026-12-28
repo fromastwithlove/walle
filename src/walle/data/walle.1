@@ -184,8 +184,15 @@ isn't on your
 .Ev PATH .
 When
 .Ql claude agents
-fails, as with an older Claude Code, the list says so once and shows fewer
-marks.
+fails, as with an older Claude Code or on a very busy Mac, the list says so
+once and goes by Claude's own records in
+.Pa ~/.claude/sessions
+and by what it last saw, perhaps with fewer marks.
+Where those can't tell whether a session is running, it isn't deleted, nor is
+its worktree, and walle says why: without such records, for a background
+session, and for one written to in the folder of a running Claude since that
+started, as an older Claude Code's record misses a
+.Ql /clear .
 .It Cm new Op Ar ticket | name Op Ar title ...
 Claude in a new worktree of the repo you're in, as described in
 .Sx WORKTREES ,
@@ -216,24 +223,29 @@ A branch whose remote branch was deleted without a merge stays, since it may be
 the only copy of its commits.
 It shows what it will remove and asks first, unless
 .Fl -yes .
-It refuses while a session runs there or anything is uncommitted.
+It refuses while a session runs there, or may run there, or anything is
+uncommitted.
 .It Cm list
 Print all sessions;
 .Fl -json
-for scripts.
+for scripts, where
+.Ql isLive
+is
+.Ql null
+when nothing tells whether the session is running.
 .It Cm resume Ar id
 Open the session in a Terminal window;
 .Fl -print
 prints the command instead.
 .It Cm trash Ar id ...
-Move sessions to the Trash.
+Move sessions to the Trash, except those that are running or may be.
 .It Cm prune
 Print the sessions idle for
 .Fl -older-than Ar age
 .Pq like Ql 30d
 or the
 .Fl -empty
-ones, without a single prompt;
+ones, without a single prompt, that aren't running;
 .Fl -yes
 trashes them.
 .It Cm issues

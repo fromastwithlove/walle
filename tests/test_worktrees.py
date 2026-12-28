@@ -261,6 +261,13 @@ def test_clean_refuses_while_a_session_runs_there(repo):
         cleanup_plan(wt, [session(wt, live=True)])
 
 
+def test_clean_refuses_while_a_session_may_run_there(repo, monkeypatch):
+    monkeypatch.setattr("walle.sessions._agents_error", "no answer in 20 s")
+    wt, _, _ = create_worktree(str(repo), "ABC-5")
+    with pytest.raises(WalleError, match=r"1 session\(s\) in ABC-5 may still run, as claude agents failed: no answer in 20 s"):
+        cleanup_plan(wt, [session(wt, live=None), session(repo)])
+
+
 def test_clean_deletes_a_merged_branch_with_caches_and_sessions(repo, monkeypatch):
     commit(repo, "App.xcodeproj/project.pbxproj")
     git(repo, "push", "-q")

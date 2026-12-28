@@ -23,6 +23,8 @@ TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
 STATES = {"working": "working", "permission": "needs your OK", "asking": "asks you", "idle": "waiting for you"}
 SPINNER = "·✢✳✶✻✽✻✶✳✢"  # Claude's own, there and back
 MARKS = {"working": "✻", "permission": "!", "asking": "!"}
+FINISHED = ("exited", "completed", "stopped", "done")
+AGENTS_TIMEOUT = 20  # seconds
 
 
 # ---------- Claude ----------
@@ -117,10 +119,11 @@ def parse_claude(path):
 
 
 _agents_error = None
+_last_live = {}  # claude_live()'s last good answer
 
 
 def agents_error():
-    """The first line of what the last failing `claude agents` said (an older Claude Code doesn't have it), else None."""
+    """Why the last `claude agents` failed (an older Claude Code doesn't have it), else None."""
     return _agents_error
 
 
@@ -167,20 +170,81 @@ def context_share(context, sid, model, tokens):
 
 
 def claude_live():
-    """sessionId -> (status, pid, kind, waitingFor); status 'busy', 'waiting', 'idle', ... or 'exited' for finished background ones."""
-    global _agents_error
+    """sessionId -> (status, pid, kind, waitingFor); status 'busy', 'waiting', 'idle', ... or 'exited' for finished background ones.
+    None, with agents_error() saying why, when Claude Code doesn't tell."""
+    global _agents_error, _last_live
     try:
-        r = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
-    said = (r.stderr or r.stdout).strip().splitlines()
-    _agents_error = None if r.returncode == 0 else said[0] if said else f"exit {r.returncode}"
+        r = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=AGENTS_TIMEOUT)
+        if r.returncode:
+            said = (r.stderr or r.stdout).strip().splitlines()
+            _agents_error = said[0] if said else f"exit {r.returncode}"
+            return None
+        rows = json.loads(r.stdout)
+        if not isinstance(rows, list):
+            raise ValueError
+        _last_live = {r["sessionId"]: (r.get("status") or "running", r.get("pid"), r.get("kind"), r.get("waitingFor"))
+                      for r in rows if r.get("sessionId")}
+        _agents_error = None
+        return _last_live
+    except subprocess.TimeoutExpired:
+        _agents_error = f"no answer in {AGENTS_TIMEOUT} s"
+    except OSError as e:
+        _agents_error = e.strerror or str(e)
+    except (ValueError, TypeError, AttributeError):
+        _agents_error = "its answer isn't a JSON list of sessions"
+    return None
+
+
+def alive(pid):
     try:
-        rows = json.loads(r.stdout or "[]") if r.returncode == 0 else []
-    except ValueError:
-        return {}
-    return {r["sessionId"]: (r.get("status") or "running", r.get("pid"), r.get("kind"), r.get("waitingFor"))
-            for r in rows if r.get("sessionId")}
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def claude_records():
+    """Claude's own records of the running sessions, in ~/.claude/sessions. None when they can't tell: an older Claude
+    Code doesn't keep them, or a running one's can't be read."""
+    records = []
+    try:
+        for name in os.listdir(CLAUDE / "sessions"):
+            pid, ext = os.path.splitext(name)
+            if ext != ".json" or not pid.isdecimal() or not alive(int(pid)):
+                continue
+            r = json.loads((CLAUDE / "sessions" / name).read_text())
+            if not isinstance(r["sessionId"], str) or not isinstance(r["cwd"], str):
+                return None
+            folder = re.sub(r"[^A-Za-z0-9]", "-", r["cwd"])  # as Claude names it in ~/.claude/projects
+            records.append({**r, "pid": int(pid), "startedAt": float(r.get("startedAt") or 0), "folder": folder})
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return records
+
+
+def live_without_agents(records):
+    """claude_live() when `claude agents` failed: its last good answer, with what the records say now."""
+    live = {sid: row for sid, row in _last_live.items() if row[1] is None or alive(row[1])}
+    for r in records or ():
+        sid, status, kind = r["sessionId"], r.get("status") or "running", r.get("kind")
+        waiting_for = r.get("waitingFor") or (live[sid][3] if status == "waiting" and sid in live else None)
+        live[sid] = (status, r["pid"], kind if kind in (None, "interactive") else "background", waiting_for)
+    return live
+
+
+def may_run(path, written, records, jobs):
+    """Whether a session that doesn't run by live_without_agents() could run all the same; path is its transcript,
+    written its last write (epoch ms), jobs the names in ~/.claude/jobs."""
+    # A background session can be at work without a process, so without a record.
+    if records is None or any(path.stem.startswith(job) for job in jobs):
+        return True
+    # After /clear an older Claude Code's record keeps the id from before it; the transcript's folder stays the same.
+    # Claude cuts a folder's name after 200 characters and adds a hash.
+    name = path.parent.name
+    return any(written >= r["startedAt"] and (name == r["folder"] or len(r["folder"]) > 200 and name.startswith(r["folder"][:200]))
+               for r in records)
 
 
 def claude_sessions():
@@ -192,7 +256,15 @@ def claude_sessions():
         cache = {}
     entries = cache.get("entries", {})
     fresh = {}
-    live = claude_live()
+    live, records, jobs = claude_live(), [], []
+    failed = live is None
+    if failed:
+        records = claude_records()
+        live = live_without_agents(records)
+        try:
+            jobs = os.listdir(CLAUDE / "jobs")
+        except OSError:
+            pass
     context = load_context()
     sessions = []
     for path in (CLAUDE / "projects").glob("*/*.jsonl"):
@@ -212,6 +284,9 @@ def claude_sessions():
             slug = path.parent.name
             project = slug.rsplit("-Projects-", 1)[-1] if "-Projects-" in slug else slug.strip("-").rsplit("-", 1)[-1]
         status, pid, kind, waiting_for = live.get(sid, (None, None, None, None))
+        is_live = status not in (None, *FINISHED)
+        if failed and not is_live and may_run(path, st.st_mtime * 1000, records, jobs):
+            is_live = None
         sessions.append({
             "id": sid, "ref": f"claude:{sid}",
             "title": info.get("custom") or info["name"] or info["aiTitle"] or info["firstPrompt"] or "(no prompt)",
@@ -221,7 +296,7 @@ def claude_sessions():
             "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(dir_size(p) if p.is_dir() else p.stat().st_size for p in extra),
             "messageCount": info["messages"], "costUSD": info["costUSD"],
             "model": info["model"], "effort": info["effort"], "context": info["context"], "compactions": info["compactions"],
-            "contextShare": context_share(context, sid, info["model"], info["context"]), "status": status, "pid": pid, "kind": kind, "isLive": status not in (None, "exited", "completed", "stopped", "done"),
+            "contextShare": context_share(context, sid, info["model"], info["context"]), "status": status, "pid": pid, "kind": kind, "isLive": is_live,
             "waitingFor": waiting_for, "turn": info.get("turn"), "isCurrent": sid == CURRENT, "paths": [str(path)] + [str(p) for p in extra],
         })
     try:
@@ -364,10 +439,19 @@ def cmd_resume(s, print_only=False, quiet=False):
         print(f"Opened a Terminal window: {command}")
 
 
+def why_kept(s):
+    """Why a session can't be deleted, or None when it can. isLive is None when nothing tells whether it runs."""
+    if s["isCurrent"]:
+        return "this session"
+    if s["isLive"] is None:
+        return "may still run, as claude agents failed" + (f": {_agents_error}" if _agents_error else "")
+    return "still running" if s["isLive"] else None
+
+
 def trash(sessions, yes=False):
-    blocked = [s for s in sessions if s["isLive"] or s["isCurrent"]]
+    blocked = [s for s in sessions if why_kept(s)]
     for s in blocked:
-        print(f"skip  {s['ref']}  ({'this session' if s['isCurrent'] else 'still running'}): {s['title'][:60]}")
+        print(f"skip  {s['ref']}  ({why_kept(s)}): {s['title'][:60]}")
     todo = [s for s in sessions if s not in blocked]
     if not todo:
         return 0
@@ -384,10 +468,10 @@ def trash(sessions, yes=False):
 
 
 def move_to_trash(todo):
-    """Trash sessions that are neither live nor current; returns (count, error lines)."""
+    """Trash the sessions that why_kept() lets go; returns (count, error lines)."""
     done, errors = 0, []
     for s in todo:
-        if s["isLive"] or s["isCurrent"]:
+        if why_kept(s):
             continue
         if s["status"]:
             # A finished background session: let Claude Code drop it from its list and remove its worktree safely.

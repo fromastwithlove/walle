@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 from .common import HOME, WalleError, parse_duration, sh_quote
-from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash
+from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash, why_kept
 from .workspace import (
     CLAUDE_MISSING, cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, reload_workspace, with_hooks
 )
@@ -277,7 +277,9 @@ def main():
         picked = [s for s in all_sessions(a.project)
                   if (not a.empty or s["messageCount"] == 0) and (cutoff is None or s["lastActivity"] < cutoff)]
         if not a.yes:
-            table(picked, empty_worktrees=False)
-            print(f"\n{len(picked)} session(s) would be trashed. Add --yes to trash them.")
+            todo = [s for s in picked if not why_kept(s)]
+            table(todo, empty_worktrees=False)
+            kept = f" {len(picked) - len(todo)} running or may run, kept." if len(todo) < len(picked) else ""
+            print(f"\n{len(todo)} session(s) would be trashed.{kept} Add --yes to trash them.")
         else:
             trash(picked, yes=True)

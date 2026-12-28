@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 from .common import HOME, WalleError, size
-from .sessions import move_to_trash
+from .sessions import move_to_trash, why_kept
 
 
 def git(cwd, *args, timeout=120):
@@ -459,6 +459,9 @@ def cleanup_plan(folder, sessions):
     running = [s for s in mine if s["isLive"] or s["isCurrent"]]
     if running:
         raise WalleError(f"{len(running)} session(s) still run in {name}; close them first (x).")
+    unsure = [s for s in mine if why_kept(s)]
+    if unsure:
+        raise WalleError(f"{len(unsure)} session(s) in {name} {why_kept(unsure[0])}.")
     g = git_state(wt, timeout=60)
     if g is None:
         raise WalleError(f"Couldn't read git status in {name}.")

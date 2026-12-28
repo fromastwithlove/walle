@@ -1,3 +1,5 @@
+import pytest
+
 from walle import cli
 
 
@@ -18,3 +20,19 @@ def test_the_list_opens_what_you_pick(monkeypatch):
     monkeypatch.setattr(cli, "start_claude", lambda *args: started.append(args))
     cli.interactive()
     assert started == [("/tmp/my-app", None, None)]
+
+
+@pytest.mark.parametrize("live, said", [
+    (False, "2 session(s) would be trashed. Add --yes"),
+    (True, "1 session(s) would be trashed. 1 running or may run, kept. Add --yes"),
+    (None, "1 session(s) would be trashed. 1 running or may run, kept. Add --yes"),
+])
+def test_prune_shows_only_what_it_would_trash(monkeypatch, capsys, live, said):
+    monkeypatch.setattr(cli, "all_sessions", lambda project: [
+        {"ref": f"claude:{title}", "title": title, "project": "my-app", "cwd": "/work/my-app", "startedAt": 0, "lastActivity": 0,
+         "sizeBytes": 0, "messageCount": 0, "status": None, "isLive": runs, "isCurrent": False}
+        for title, runs in (("Ant", False), ("Bee", live))])
+    monkeypatch.setattr("sys.argv", ["walle", "prune", "--empty"])
+    cli.main()
+    out = capsys.readouterr().out
+    assert said in out and "Ant" in out and ("Bee" in out) == (live is False)

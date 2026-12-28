@@ -430,3 +430,18 @@ def test_titles_stay_in_their_column_when_a_fold_hides_the_longest_number(press)
     press("\tj\n", without=UNPLANNED)
     before, after = (next(line for line in shot.splitlines() if "Settings screen" in line) for shot in press.shots[-2:])
     assert before.index("Settings") == after.index("Settings")
+
+
+def test_delete_keeps_a_session_that_may_still_run(press, monkeypatch):
+    listed, trashed = tui.all_sessions, []
+    monkeypatch.setattr(tui, "all_sessions", lambda: [{**s, "isLive": None if s["title"] == "Ant" else s["isLive"]} for s in listed()])
+    monkeypatch.setattr(tui, "move_to_trash", lambda todo: (trashed.extend(s["title"] for s in todo) or len(todo), []))
+    monkeypatch.setattr("walle.sessions._agents_error", "boom")
+    monkeypatch.setattr(curses, "flushinp", lambda: None)
+    press("j\x7fx")
+    assert "Ant" in next(line for line in press.shots[1].splitlines() if line.startswith(" ❯"))
+    assert "Kept: it may still run, as claude agents failed: boom." in press.shots[2]
+    assert "Can't close it: it may still run" in press.shots[3]
+    press("j  \x7fy", without=("Dog",))
+    assert "Move “Dog” to the Trash (1 running or may run, skipped)? y/n" in press.shots[4]
+    assert trashed == ["Dog"]

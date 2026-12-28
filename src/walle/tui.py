@@ -16,7 +16,8 @@ from . import statelog
 from .common import HOME, WalleError, age, size
 from .sessions import (
     SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
-    next_needing, next_on_issues, note_marks, project_roots, session_state, session_to_open, shown_since, tree
+    next_needing, next_on_issues, note_marks, project_roots, session_state, session_to_open, shown_since, tree,
+    why_kept
 )
 from .issues import (
     REFRESH as ISSUES_REFRESH, branch_type, done_issue, known_repos, load_cache, progress, refresh as refresh_issues, remember_team,
@@ -355,7 +356,7 @@ def tui():
         sessions = all_sessions()
         if agents_error() and not view.get("agents_warned"):
             view["agents_warned"] = True
-            view["msg"] = f"claude agents failed: {agents_error()}. Run claude update for the session marks."
+            view["msg"] = f"claude agents failed: {agents_error()}. If it keeps failing, run claude update."
         live["all"] = sessions
         if tmux_mode:
             # A session sitting in a tmux pane is running.
@@ -795,7 +796,7 @@ def tui():
             details += flow(folder_line(cur), room, 3) + flow(branch + changes, room, 2) + spread(lead, extra)
             done = done_issue(view["issues"], cur["title"], cur["root"]) if cur["row"] == "worktree" else None
             if done:
-                live = any(x["isLive"] or x["isCurrent"] for x in view["all"] if x.get("worktreePath") == cur["cwd"])
+                live = any(why_kept(x) for x in view["all"] if x.get("worktreePath") == cur["cwd"])
                 details += flow([(text, C[role], kind) for text, role, kind in done_line(cur["title"], done, g, live)], room, 2)
         import textwrap
         if view["msg"] != view.get("msg_shown"):
@@ -1327,11 +1328,11 @@ def tui():
                 if cur["row"] != "session":
                     view["msg"] = "x closes a session; pick one."
                     return
-                if not cur["isLive"]:
-                    view["msg"] = "That session isn't running."
-                    return
                 if cur["isCurrent"]:
                     view["msg"] = "That's the session this list runs in."
+                    return
+                if not cur["isLive"]:
+                    view["msg"] = "That session isn't running." if cur["isLive"] is False else f"Can't close it: it {why_kept(cur)}."
                     return
                 view["msg"] = f"Close “{cur['title'][:36]}”? It stays resumable. y/n"
                 draw(stdscr, items)
@@ -1359,7 +1360,7 @@ def tui():
                 view["sel"] = min(len(items) - 1, view["sel"] + 1)
             elif ch == "e":
                 empty = {s["ref"] for s in items if s["row"] == "session" and s["messageCount"] == 0
-                         and not s["isLive"] and not s["isCurrent"]}
+                         and not why_kept(s)}
                 view["marked"] |= empty
                 view["msg"] = f"Marked {len(empty)} empty session(s). Press ⌫ to delete them."
             elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur and cur["row"] == "worktree" and not view["marked"]:
@@ -1387,12 +1388,14 @@ def tui():
                     view["msg"] = "A project stays; ⌫ on a worktree or a session removes that."
                     return
                 targets = [s for s in items if s["ref"] in view["marked"]] or [cur]
-                blocked = [s for s in targets if s["isLive"] or s["isCurrent"]]
+                blocked = [s for s in targets if why_kept(s)]
+                unsure = [s for s in blocked if s["isLive"] is None and not s["isCurrent"]]
                 todo = [s for s in targets if s not in blocked]
                 if not todo:
-                    view["msg"] = "Running sessions and this session can't be deleted."
+                    view["msg"] = (f"Kept: it {why_kept(unsure[0])}." if unsure
+                                   else "Running sessions and this session can't be deleted.")
                     return
-                skipped = f" ({len(blocked)} running, skipped)" if blocked else ""
+                skipped = f" ({len(blocked)} running{' or may run' if unsure else ''}, skipped)" if blocked else ""
                 one = f"“{todo[0]['title'][:40]}”" if len(todo) == 1 else f"{len(todo)} sessions"
                 view["msg"] = f"Move {one} to the Trash{skipped}? y/n"
                 draw(stdscr, items)

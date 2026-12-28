@@ -9,8 +9,8 @@
 #   sh scripts/e2e tmux ARGS...         a tmux command on that walle server: tmux show -gv @c_text
 #   sh scripts/e2e stop                 kill both servers and remove the folder
 #
-# `claude` is a stand-in that does nothing: Claude Code isn't logged in with a temporary HOME. Copies go to the file
-# clipboard in that folder, not to your clipboard.
+# `claude` is a stand-in that does nothing and lists no sessions: Claude Code isn't logged in with a temporary HOME.
+# Copies go to the file clipboard in that folder, not to your clipboard.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 state=${E2E_STATE:-$(git -C "$root" rev-parse --absolute-git-dir)/walle-e2e}
@@ -69,8 +69,8 @@ start() {
     trap 'exit 1' HUP INT TERM
     mkdir "$dir/home" "$dir/bin"
     : > "$dir/home/.zshrc"
-    for t in /usr/bin/true /bin/true; do [ -x "$t" ] && break; done
-    ln -s "$t" "$dir/bin/claude"
+    printf '#!/bin/sh\n[ "${1-}" != agents ] || echo "[]"\n' > "$dir/bin/claude"
+    chmod 755 "$dir/bin/claude"
     mkdir -p "$dir/home/.config/walle"
     printf 'set -s copy-command "cat > %s/clipboard"\nset -gF @walle_clipboard "#{copy-command}"\n' "'$dir'" \
         > "$dir/home/.config/walle/tmux.conf"

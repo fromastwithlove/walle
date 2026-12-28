@@ -1,10 +1,18 @@
 import json
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from walle import sessions
 from walle.sessions import mark_of, next_needing, next_on_issues, note_marks, session_to_open, shown_since
+
+
+@pytest.fixture(autouse=True)
+def nothing_remembered(monkeypatch):
+    monkeypatch.setattr(sessions, "_agents_error", None)
+    monkeypatch.setattr(sessions, "_last_live", {})
 
 
 def agents(monkeypatch, code, out="", err=""):
@@ -13,9 +21,9 @@ def agents(monkeypatch, code, out="", err=""):
 
 
 def test_claude_live_remembers_why_claude_agents_failed(monkeypatch):
-    assert agents(monkeypatch, 1, err="error: unknown command 'agents'\nmore\n") == {}
+    assert agents(monkeypatch, 1, err="error: unknown command 'agents'\nmore\n") is None
     assert sessions.agents_error() == "error: unknown command 'agents'"
-    assert agents(monkeypatch, 1) == {}
+    assert agents(monkeypatch, 1) is None
     assert sessions.agents_error() == "exit 1"
 
 
@@ -24,6 +32,187 @@ def test_claude_live_forgets_the_error_once_claude_agents_works(monkeypatch):
     live = agents(monkeypatch, 0, out='[{"sessionId": "a", "status": "busy", "pid": 7}]')
     assert live == {"a": ("busy", 7, None, None)}
     assert sessions.agents_error() is None
+
+
+# ---------- claude agents fails ----------
+
+A, B = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"
+STARTED = 1796577449  # when the running Claude started, in epoch seconds
+
+
+def timeout(argv, **kw):
+    raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+
+def missing(argv, **kw):
+    raise FileNotFoundError(2, "No such file or directory")
+
+
+def says(out, code=0, err=""):
+    return lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, err)
+
+
+FAILURES = {"error": says("", 1, "boom"), "timeout": timeout, "missing": missing, "text": says("5 active agents"),
+            "nothing": says(""), "object": says('{"error": "x"}'), "strings": says('["x"]')}
+
+
+class Home:
+    """A made-up ~/.claude with a stand-in claude, which fails until told otherwise."""
+
+    def __init__(self, folder, monkeypatch):
+        self.claude, self.monkeypatch, self.trashed = folder / ".claude", monkeypatch, []
+        self.records = self.claude / "sessions"
+        self.records.mkdir(parents=True)
+        for name, value in {"CLAUDE": self.claude, "CACHE": folder / "index.json", "CONTEXT": folder / "context.json"}.items():
+            monkeypatch.setattr(sessions, name, value)
+        self.agents(says("", 1, "boom"))
+
+    def agents(self, answer):
+        def run(argv, **kw):
+            if argv[0] == "/usr/bin/trash":
+                self.trashed += argv[1:]
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return answer(argv, **kw)
+        self.monkeypatch.setattr(sessions.subprocess, "run", run)
+
+    def transcript(self, sid, cwd="/work/my-app", written=STARTED + 60):
+        path = self.claude / "projects" / cwd.replace("/", "-").replace(".", "-") / f"{sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"type": "user", "cwd": cwd, "message": {"content": "Fix login crash"}}))
+        os.utime(path, (written, written))
+
+    def record(self, sid, pid=None, cwd="/work/my-app", **fields):
+        pid = pid or os.getpid()
+        (self.records / f"{pid}.json").write_text(json.dumps(
+            {"pid": pid, "sessionId": sid, "cwd": cwd, "startedAt": STARTED * 1000, "kind": "interactive", "status": "busy", **fields}))
+
+    def runs(self):
+        return {s["id"]: s["isLive"] for s in sessions.all_sessions()}
+
+    def trash(self):
+        sessions.trash(sessions.all_sessions(), yes=True)
+        return {Path(p).stem for p in self.trashed}
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    return Home(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def gone():
+    """The id of a process that has ended."""
+    p = subprocess.Popen(["true"])
+    p.wait()
+    return p.pid
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+def test_a_running_session_stays_out_of_the_trash_when_claude_agents_fails(home, failure, capsys):
+    home.agents(FAILURES[failure])
+    home.transcript(A)
+    home.transcript(B, "/work/other")
+    home.record(A)
+    assert home.trash() == {B}
+    assert sessions.agents_error()
+    assert f"skip  claude:{A}  (still running)" in capsys.readouterr().out
+
+
+def test_the_records_give_a_running_sessions_status_and_process(home):
+    home.transcript(A)
+    home.record(A, status="waiting", waitingFor="permission prompt")
+    s, = sessions.all_sessions()
+    assert (s["status"], s["pid"], s["kind"], s["waitingFor"]) == ("waiting", os.getpid(), "interactive", "permission prompt")
+
+
+def test_a_crashed_claudes_leftover_record_does_not_keep_its_session(home, gone):
+    home.transcript(A)
+    home.record(A, pid=gone)
+    assert home.runs() == {A: False}
+
+
+def test_a_process_walle_may_not_signal_still_runs(home, monkeypatch):
+    def kill(pid, sig):
+        raise PermissionError
+    home.transcript(A)
+    home.record(A)
+    monkeypatch.setattr(sessions.os, "kill", kill)
+    assert home.runs() == {A: True}
+
+
+def test_without_claudes_records_walle_keeps_a_session_and_says_why(home, capsys):
+    home.records.rmdir()
+    home.transcript(A)
+    assert home.runs() == {A: None}
+    assert home.trash() == set()
+    assert f"skip  claude:{A}  (may still run, as claude agents failed: boom)" in capsys.readouterr().out
+    assert sessions.move_to_trash(sessions.all_sessions()) == (0, [])
+
+
+@pytest.mark.parametrize("text", ["{half", "[]", "{}", '{"sessionId": ["x"], "cwd": "/"}',
+                                  '{"sessionId": "x", "cwd": "/", "startedAt": "noon"}'])
+def test_a_running_claudes_unreadable_record_could_be_any_sessions(home, gone, text):
+    home.transcript(A)
+    (home.records / f"{gone}.json").write_text(text)
+    (home.records / "notes.txt").write_text(text)
+    assert home.runs() == {A: False}
+    (home.records / f"{os.getpid()}.json").write_text(text)
+    assert home.runs() == {A: None}
+
+
+@pytest.mark.parametrize("cwd, written, runs", [
+    ("/work/my-app", STARTED + 60, None),  # an older Claude Code's record keeps the id from before /clear
+    ("/work/my-app", STARTED - 60, False),
+    ("/work/my-app/.worktrees/APP-123", STARTED + 60, False),
+])
+def test_a_session_written_in_a_running_claudes_folder_may_be_the_one_after_clear(home, cwd, written, runs):
+    home.transcript(A)
+    home.transcript(B, cwd, written)
+    home.record(A)
+    assert home.runs() == {A: True, B: runs}
+
+
+def test_a_long_folder_name_is_cut_by_claude(home):
+    cwd = "/work/" + "a" * 220
+    home.transcript(A)
+    path = next(home.claude.glob("projects/*/*.jsonl"))
+    path.parent.rename(path.parent.with_name(cwd.replace("/", "-")[:200] + "-1x2y3z"))
+    home.record(B, cwd=cwd)
+    assert home.runs() == {A: None}
+
+
+def test_a_finished_background_session_may_have_been_woken_since_the_last_answer(home):
+    home.agents(says(json.dumps([{"sessionId": A, "status": "completed", "kind": "background"}])))
+    home.transcript(A)
+    (home.claude / "jobs" / A[:8]).mkdir(parents=True)
+    assert home.runs() == {A: False}
+    home.agents(timeout)
+    assert home.runs() == {A: None}
+
+
+def test_a_background_session_may_run_without_a_process(home):
+    home.transcript(A)
+    home.transcript(B)
+    (home.claude / "jobs" / B[:8]).mkdir(parents=True)
+    assert home.runs() == {A: False, B: None}
+
+
+def test_a_failed_reload_goes_on_from_the_last_answer(home, gone):
+    rows = [{"sessionId": A, "status": "waiting", "pid": os.getpid(), "kind": "interactive", "waitingFor": "input needed"},
+            {"sessionId": B, "status": "busy", "pid": gone, "kind": "background"}]
+    home.agents(says(json.dumps(rows)))
+    home.transcript(A)
+    home.transcript(B, "/work/other")
+    before = sessions.all_sessions()
+    assert home.runs() == {A: True, B: True}
+    home.agents(timeout)
+    a = next(s for s in sessions.all_sessions() if s["id"] == A)
+    assert a == next(s for s in before if s["id"] == A)
+    assert home.runs() == {A: True, B: False}
+    home.record(A, status="waiting")
+    assert next(s for s in sessions.all_sessions() if s["id"] == A)["waitingFor"] == "input needed"
+    home.agents(says("[]"))
+    assert home.runs() == {A: False, B: False}
 
 
 ASKED = 1796577449  # when the permission hook ran, in whole seconds as it writes them
