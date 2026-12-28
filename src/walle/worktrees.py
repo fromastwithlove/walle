@@ -523,8 +523,9 @@ def git_state(cwd, timeout=5):
     if not cwd or not os.path.isdir(cwd):
         return None
     try:
-        r = subprocess.run(["git", "-C", cwd, "status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
-                           capture_output=True, text=True, timeout=timeout)
+        # Without the option git status locks the index to save the file times it read, and a commit at that moment fails.
+        r = subprocess.run(["git", "--no-optional-locks", "-C", cwd, "status", "--porcelain=v2", "--branch",
+                            "--untracked-files=normal"], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:

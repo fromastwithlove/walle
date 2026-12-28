@@ -385,6 +385,17 @@ def test_nothing_counts_as_merged_without_origin_head(repo):
     assert not worktrees.merged(wt, "feature/ABC-16")
 
 
+def test_the_checks_of_a_row_never_lock_the_index(repo):
+    wt = pushed_worktree(repo, "ABC-17")
+    git_dir = git(wt, "rev-parse", "--absolute-git-dir")
+    # A new time on the same content is what git status saves in the index; a lock file there would change the folder's time.
+    os.utime(os.path.join(wt, "work.txt"), (1, 1))
+    os.utime(git_dir, (1, 1))
+    assert worktrees.git_state(wt)["modified"] == 0
+    worktrees.merged(wt, "feature/ABC-17")
+    assert os.stat(git_dir).st_mtime == 1
+
+
 # ---------- branches deleted on origin ----------
 
 def merge_on_the_host(repo, name, how):
