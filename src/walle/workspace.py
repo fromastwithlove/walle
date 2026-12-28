@@ -240,23 +240,28 @@ def tmux_panes():
     return rows
 
 
-def size_hidden_windows():
+def size_hidden_windows(panes):
     """Keep every window out of sight at the size of the pane beside the list, and let the one in sight follow the
-    terminal. Opening a session then doesn't narrow its Claude: narrowing leaves a copy of its screen in the history."""
-    panes = tmux_panes()
+    terminal. Opening a session then doesn't narrow its Claude: narrowing leaves a copy of its screen in the history.
+    Returns the tmux commands it ran."""
     sidebar = next((p for p in panes if p["role"] == "sidebar"), None)
     beside = [p for p in panes if sidebar and p["window"] == sidebar["window"] and p["pane"] != sidebar["pane"]]
-    fmt = "#{window_id}\t#{window_active}\t#{session_attached}\t#{window_width}\t#{window_height}\t#{window-size}\t#{window_zoomed_flag}"
-    windows = [(line.split("\t") + [""] * 7)[:7] for line in tmux("list-windows", "-a", "-F", fmt).stdout.splitlines()]
+    # By its clients, as window_active differs between the sessions that share a window, and -a lists it for each.
+    fmt = "#{window_id}\t#{window_active_clients}\t#{window_width}\t#{window_height}\t#{window-size}\t#{window_zoomed_flag}"
+    windows = [(line.split("\t") + [""] * 6)[:6] for line in tmux("list-windows", "-a", "-F", fmt).stdout.splitlines()]
     main = max(beside, key=lambda p: p["width"]) if beside else None
-    if main and any(w[0] == main["window"] and w[6] == "1" for w in windows):
+    if main and any(w[0] == main["window"] and w[5] == "1" for w in windows):
         main = None  # zoomed, so not the width sessions open at
-    for window, active, attached, width, height, size, _ in windows:
-        if active == "1" and attached not in ("", "0"):
+    changes = []
+    for window, clients, width, height, size, _ in windows:
+        if clients not in ("", "0"):
             if size == "manual":
-                tmux("set-option", "-w", "-u", "-t", window, "window-size")
+                changes += ["set-option", "-w", "-u", "-t", window, "window-size", ";"]
         elif main and window != main["window"] and (width, height) != (str(main["width"]), str(main["height"])):
-            tmux("resize-window", "-t", window, "-x", str(main["width"]), "-y", str(main["height"]))
+            changes += ["resize-window", "-t", window, "-x", str(main["width"]), "-y", str(main["height"]), ";"]
+    if changes:
+        tmux(*changes[:-1])
+    return changes
 
 
 SHELLS = ("zsh", "bash", "sh", "fish")
@@ -402,7 +407,7 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None, prompt=None):
         tmux("join-pane", "-h", "-s", existing, "-t", me)
         tmux("resize-pane", "-t", me, "-x", str(side_width(my_window)))
     elif existing != main:
-        size_hidden_windows()
+        size_hidden_windows(tmux_panes())
         tmux("swap-pane", "-d", "-s", existing, "-t", main)
     tmux("select-pane", "-t", existing)
     return ""
@@ -483,13 +488,25 @@ def cmd_tmux():
     os.execvpe("tmux", tmux_argv("attach-session", "-t", f"={TMUX_SESSION}"), tmux_env())
 
 
+def fit_once():
+    """Returns the tmux commands it ran, none when every size was right."""
+    panes, changes = tmux_panes(), []
+    for p in panes:
+        if p["role"] == "sidebar" and p["width"] != (width := side_width(p["window"])):
+            resize = ["resize-pane", "-t", p["pane"], "-x", str(width)]
+            tmux(*resize)
+            changes += resize
+    return changes + size_hidden_windows(tmux_panes() if changes else panes)
+
+
 def cmd_fit():
     """Give every sessions list its width back after the terminal window was resized or another window shown,
     and the windows out of sight their size."""
-    for p in tmux_panes():
-        if p["role"] == "sidebar" and p["width"] != side_width(p["window"]):
-            tmux("resize-pane", "-t", p["pane"], "-x", str(side_width(p["window"])))
-    size_hidden_windows()
+    # During a drag several run at once, and one that read an older size can be the last to set it: so each looks again
+    # after a change. The same change due twice is a size tmux can't give.
+    last = None
+    while (changes := fit_once()) and changes != last:
+        last = changes
 
 
 def cmd_sidebar(window=None):

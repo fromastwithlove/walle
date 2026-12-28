@@ -11,8 +11,9 @@ from walle import sessions, workspace
 
 @pytest.fixture
 def fake_tmux(monkeypatch):
-    """tmux answering list-panes, list-windows and display-message from `state`, and recording every other command."""
-    state = {"panes": [], "windows": [], "shown": ""}
+    """tmux answering list-panes, list-windows and display-message from `state`, and recording every other command;
+    `then` holds what each of those changes in the state."""
+    state = {"panes": [], "windows": [], "shown": "", "then": []}
     calls = []
 
     def tmux(*args):
@@ -25,13 +26,15 @@ def fake_tmux(monkeypatch):
         else:
             calls.append(args)
             out = ""
+            if state["then"]:
+                state.update(state["then"].pop(0))
         return subprocess.CompletedProcess(args, 0, out, "")
 
     monkeypatch.setattr(workspace, "tmux", tmux)
     return state, calls
 
 
-# pane: id, window, pid, width, session, role, height · window: id, active, attached, width, height, window-size, zoomed
+# pane: id, window, pid, width, session, role, height · window: id, clients that show it, width, height, window-size, zoomed
 LIST = ("%1", "@1", "1", 36, "", "sidebar", 50)
 BESIDE = ("%2", "@1", "2", 128, "claude:a", "", 50)
 
@@ -39,17 +42,17 @@ BESIDE = ("%2", "@1", "2", 128, "claude:a", "", 50)
 def test_hidden_windows_get_the_size_beside_the_list(fake_tmux):
     state, calls = fake_tmux
     state["panes"] = [LIST, BESIDE, ("%3", "@2", "3", 165, "claude:b", "", 50), ("%4", "@3", "4", 128, "claude:c", "", 50)]
-    state["windows"] = [("@1", 1, 1, 165, 50, "latest", 0), ("@2", 0, 1, 165, 50, "latest", 0),
-                        ("@3", 0, 1, 128, 50, "manual", 0)]
-    workspace.size_hidden_windows()
+    state["windows"] = [("@1", 1, 165, 50, "latest", 0), ("@2", 0, 165, 50, "latest", 0),
+                        ("@3", 0, 128, 50, "manual", 0)]
+    workspace.size_hidden_windows(workspace.tmux_panes())
     assert calls == [("resize-window", "-t", "@2", "-x", "128", "-y", "50")]
 
 
 def test_the_window_in_sight_follows_the_terminal_again(fake_tmux):
     state, calls = fake_tmux
     state["panes"] = [LIST, BESIDE, ("%3", "@2", "3", 128, "claude:b", "", 50)]
-    state["windows"] = [("@1", 0, 1, 165, 50, "latest", 0), ("@2", 1, 1, 128, 50, "manual", 0)]
-    workspace.size_hidden_windows()
+    state["windows"] = [("@1", 0, 165, 50, "latest", 0), ("@2", 1, 128, 50, "manual", 0)]
+    workspace.size_hidden_windows(workspace.tmux_panes())
     assert calls == [("set-option", "-w", "-u", "-t", "@2", "window-size")]
 
 
@@ -57,9 +60,38 @@ def test_the_window_in_sight_follows_the_terminal_again(fake_tmux):
 def test_hidden_windows_keep_their_size_while_zoomed_or_without_the_list(fake_tmux, panes, zoomed):
     state, calls = fake_tmux
     state["panes"] = [*panes, ("%3", "@2", "3", 100, "claude:b", "", 50)]
-    state["windows"] = [("@1", 1, 1, 165, 50, "latest", zoomed), ("@2", 0, 1, 100, 50, "manual", 0)]
-    workspace.size_hidden_windows()
+    state["windows"] = [("@1", 1, 165, 50, "latest", zoomed), ("@2", 0, 100, 50, "manual", 0)]
+    workspace.size_hidden_windows(workspace.tmux_panes())
     assert calls == []
+
+
+def test_hidden_windows_get_their_size_in_one_tmux_call(fake_tmux):
+    state, calls = fake_tmux
+    state["panes"] = [LIST, BESIDE]
+    state["windows"] = [("@1", 1, 165, 50, "latest", 0), ("@2", 0, 165, 50, "latest", 0),
+                        ("@3", 0, 100, 50, "manual", 0)]
+    workspace.size_hidden_windows(workspace.tmux_panes())
+    assert calls == [("resize-window", "-t", "@2", "-x", "128", "-y", "50", ";",
+                      "resize-window", "-t", "@3", "-x", "128", "-y", "50")]
+
+
+def test_a_fit_looks_again_when_the_terminal_changed_meanwhile(fake_tmux):
+    state, calls = fake_tmux
+    windows = lambda width: [("@1", 1, 165, 50, "latest", 0), ("@2", 0, width, 50, "manual", 0)]  # noqa: E731
+    state.update({"shown": "165", "panes": [LIST, BESIDE], "windows": windows(100)})
+    wider = ("%2", "@1", "2", 140, "claude:a", "", 50)
+    state["then"] = [{"panes": [LIST, wider], "windows": windows(128)}, {"windows": windows(140)}]
+    workspace.cmd_fit()
+    assert calls == [("resize-window", "-t", "@2", "-x", width, "-y", "50") for width in ("128", "140")]
+
+
+def test_a_fit_ends_when_tmux_cannot_give_the_size(fake_tmux):
+    state, calls = fake_tmux
+    # Too narrow for the list's 36 columns, and a window whose panes don't fit in the size beside it.
+    state.update({"shown": "30", "panes": [("%1", "@1", "1", 28, "", "sidebar", 50), ("%2", "@1", "2", 1, "", "", 50)],
+                  "windows": [("@1", 1, 30, 50, "latest", 0), ("@2", 0, 5, 50, "manual", 0)]})
+    workspace.cmd_fit()
+    assert set(calls) == {("resize-pane", "-t", "%1", "-x", "36"), ("resize-window", "-t", "@2", "-x", "1", "-y", "50")}
 
 
 def status_input(tmp_path, **extra):
