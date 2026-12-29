@@ -215,6 +215,62 @@ def test_a_failed_reload_goes_on_from_the_last_answer(home, gone):
     assert home.runs() == {A: False, B: False}
 
 
+# ---------- background sessions ----------
+
+IDLE = {"pid": 7, "status": "idle"}
+REFUSAL = f"kept aaaaaaaa: its worktree is still at {'/long' * 40}\nIt has unpushed commits."
+
+
+def in_background(state, **fields):
+    return {"sessionId": A, "id": A[:8], "kind": "background", "state": state, **fields}
+
+
+@pytest.mark.parametrize("state, process, runs", [
+    ("done", {}, False), ("failed", {}, False), ("stopped", {}, False), ("working", {}, True), ("blocked", {}, True),
+    ("done", IDLE, True), ("failed", IDLE, True), ("stopped", IDLE, True), ("working", IDLE, True), ("blocked", IDLE, True),
+    ("done", {"pid": 7}, True), ("paused", {}, True), (None, {}, True),
+])
+def test_a_background_session_without_a_process_runs_until_its_state_says_it_ended(home, state, process, runs):
+    home.agents(says(json.dumps([in_background(state, **process)])))
+    home.transcript(A)
+    assert home.runs() == {A: runs}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("other", [{"sessionId": A, "kind": "interactive", **IDLE}, in_background("working")])
+def test_a_finished_background_session_that_was_reopened_runs(home, other, order):
+    home.agents(says(json.dumps([in_background("done"), other][::order])))
+    home.transcript(A)
+    s, = sessions.all_sessions()
+    assert (s["isLive"], s["kind"], s["pid"]) == (True, other["kind"], other.get("pid"))
+    assert home.trash() == set()
+
+
+@pytest.mark.parametrize("row, how", [(in_background("done"), "attach"), (in_background("working", **IDLE), "attach"),
+                                      ({"sessionId": A, "kind": "interactive", **IDLE}, "--resume"), ({}, "--resume")])
+def test_a_background_session_opens_in_claudes_background_service_finished_or_not(home, row, how):
+    home.agents(says(json.dumps([row])))
+    home.transcript(A)
+    s, = sessions.all_sessions()
+    assert sessions.open_argv(s) == ["claude", how, A]
+
+
+@pytest.mark.parametrize("refused", [0, 1])
+def test_a_finished_background_session_goes_to_the_trash_once_claude_rm_agrees(home, refused, capsys):
+    asked = []
+
+    def claude(argv, **kw):
+        if argv[1] == "rm":
+            asked.append(argv[2])
+            return subprocess.CompletedProcess(argv, refused, "", REFUSAL)
+        return subprocess.CompletedProcess(argv, 0, json.dumps([in_background("failed")]), "")
+    home.agents(claude)
+    home.transcript(A)
+    assert home.trash() == (set() if refused else {A})
+    assert asked == [A]
+    assert (f"claude rm refused: {REFUSAL}" in capsys.readouterr().out) == bool(refused)
+
+
 ASKED = 1796577449  # when the permission hook ran, in whole seconds as it writes them
 
 

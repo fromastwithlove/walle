@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 from .common import HOME, WalleError, parse_duration, sh_quote
-from .sessions import all_sessions, cmd_resume, find, resume_command, table, trash, why_kept
+from .sessions import all_sessions, cmd_resume, find, open_argv, resume_command, table, trash, why_kept
 from .workspace import (
     CLAUDE_MISSING, cmd_fit, cmd_sidebar, cmd_statusline, cmd_stop, cmd_tmux, reload_workspace, with_hooks
 )
@@ -58,10 +58,7 @@ def interactive():
     if s["cwd"] and not cwd:
         print(f"note: {s['cwd']} no longer exists; starting from your home folder", file=sys.stderr)
     os.chdir(cwd or HOME)
-    if s.get("kind") == "background" and s["isLive"]:
-        argv = ["claude", "attach", s["id"]]
-    else:
-        argv = ["claude", "--resume", s["id"]]
+    argv = open_argv(s)
     print(f"$ cd {cwd or HOME} && {shlex.join(argv)}")
     exec_claude(with_hooks(argv))
 
