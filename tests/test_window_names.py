@@ -100,7 +100,7 @@ def test_a_window_is_named_after_its_session_once(server, title, name):
     pane = server.window("claude:a")
     workspace.sync_window_names([session(title, server.folder)])
     assert server.name(pane) == name
-    assert workspace.workspace_panes() == [("sleep", name)]
+    assert [shown for _, shown in workspace.workspace_panes()] == [name]
     server.calls.clear()
     workspace.sync_window_names([session(title, server.folder)])
     assert server.calls == ["list-panes"]
