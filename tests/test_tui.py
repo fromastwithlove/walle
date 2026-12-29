@@ -1,7 +1,10 @@
 import curses
 import re
+import signal
+import subprocess
 import threading
 import time
+import types
 
 import pytest
 
@@ -453,3 +456,131 @@ def test_delete_keeps_a_session_that_may_still_run(press, monkeypatch):
     press("j  \x7fy", without=("Dog",))
     assert "Move “Dog” to the Trash (1 running or may run, skipped)? y/n" in press.shots[4]
     assert trashed == ["Dog"]
+
+
+# ---------- a reload that fails ----------
+
+@pytest.fixture
+def workspace(press, monkeypatch):
+    """The list in a made-up workspace, whose worker looks at the panes without a pause. Loads fail while failing is
+    set; looks counts the looks, loads the loads, and panes is what a look finds."""
+    class Workspace:
+        failing, looks, loads, panes = False, 0, 0, "%1"
+
+        def run(self, *steps):
+            """Goes through steps, (wait, act): act runs once wait, a text on screen or a number of looks, is there, and
+            may return a key to press. Returns the screen at the end."""
+            self.steps, self.since = list(steps), self.looks
+            with pytest.raises(SystemExit):
+                press("")
+            return self.screen
+
+    w, listed, deadline = Workspace(), tui.all_sessions, time.time() + 20
+
+    def load():
+        w.loads += 1
+        if w.failing:
+            raise PermissionError(13, "Permission denied")
+        return listed()
+
+    def look():
+        w.looks += 1
+        return w.panes, {}, {}, {}, None, ""
+
+    def get_wch(screen):
+        assert time.time() < deadline, screen.text()
+        w.screen = screen.text()
+        if not w.steps:
+            raise SystemExit
+        wait, act = w.steps[0]
+        if wait not in w.screen if isinstance(wait, str) else w.looks < w.since + wait:
+            time.sleep(0.002)
+            raise curses.error
+        w.steps, w.since = w.steps[1:], w.looks
+        return act() or curses.KEY_RESIZE
+
+    class Eager(threading.Event):
+        def wait(self, timeout=None):
+            return super().wait(timeout and min(timeout, 0.005))
+
+    threads = []
+
+    def thread(**kw):
+        threads.append(threading.Thread(**kw))
+        return threads[-1]
+
+    monkeypatch.setattr(tui, "threading", types.SimpleNamespace(Event=Eager, RLock=threading.RLock, Thread=thread))
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(Screen, "get_wch", get_wch)
+    for name, value in {"in_tmux": lambda: True, "tmux": lambda *a: subprocess.CompletedProcess(a, 0, "dark", ""),
+                        "prefix_label": lambda: "^B", "chosen": lambda: "dark", "tmux_panes": lambda: [], "pane_scan": look,
+                        "sync_window_names": lambda s: None, "all_sessions": load, "log_error": lambda: "errors.log"}.items():
+        monkeypatch.setattr(tui, name, value)
+    monkeypatch.setattr(tui.statelog, "write", lambda *a, **kw: None)
+    yield w
+    # A worker's last look would otherwise find the next test's panes.
+    for t in threads:
+        t.join(10)
+
+
+FAILED = "Something went wrong; details in errors.log"
+
+
+def test_a_reload_that_fails_waits_as_long_for_the_next_as_one_that_works(workspace):
+    def reload():
+        workspace.failing = True
+        return "r"
+    screen = workspace.run((3, reload), (FAILED, lambda: None), (20, lambda: None))
+    assert workspace.loads == 2
+    assert "Bug one" in screen and "Refreshed." not in screen
+
+
+def test_a_pane_that_opens_while_reloads_fail_asks_for_one_reload(workspace):
+    def open_pane():
+        workspace.failing, workspace.panes = True, "%1 %2"
+    workspace.run((3, open_pane), (FAILED, lambda: None), (20, lambda: None))
+    assert workspace.loads == 2
+
+
+def test_a_first_load_that_fails_waits_as_long_for_the_next(workspace):
+    workspace.failing = True
+    workspace.run((FAILED, lambda: None), (20, lambda: None))
+    assert workspace.loads == 1
+
+
+def test_the_list_opens_when_its_first_load_fails_and_fills_once_one_works(workspace, monkeypatch):
+    monkeypatch.setattr(tui, "REFRESH", 0)
+    workspace.failing = True
+    opened = []
+
+    def recover():
+        opened.append(workspace.screen)
+        workspace.failing = False
+    workspace.run((FAILED, recover), ("Bug one", lambda: None))
+    assert "Looking for sessions…" in opened[0] and "No sessions." not in opened[0]
+
+
+@pytest.fixture
+def errors(monkeypatch, tmp_path):
+    monkeypatch.setattr(tui, "HOME", tmp_path)
+
+    def log(text):
+        try:
+            raise ValueError(text)
+        except ValueError:
+            return tui.log_error()
+    return log
+
+
+def test_a_full_error_log_moves_aside_replacing_the_older_one(errors, monkeypatch):
+    monkeypatch.setattr(tui, "ERRORS_LIMIT", 100)
+    path = [errors(f"error {n}") for n in range(3)][-1]
+    assert "ValueError: error 2" in path.read_text() and "error 1" not in path.read_text()
+    old = path.with_name("errors.1.log").read_text()
+    assert "ValueError: error 1" in old and "error 0" not in old
+    assert len(list(path.parent.iterdir())) == 2
+
+
+def test_an_error_that_cannot_be_logged_does_not_raise(errors, tmp_path):
+    (tmp_path / ".cache").write_text("a file where the folder should be")
+    errors("boom")

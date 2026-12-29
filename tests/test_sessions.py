@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -80,6 +81,7 @@ class Home:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"type": "user", "cwd": cwd, "message": {"content": "Fix login crash"}}))
         os.utime(path, (written, written))
+        return path
 
     def record(self, sid, pid=None, cwd="/work/my-app", **fields):
         pid = pid or os.getpid()
@@ -106,6 +108,78 @@ def gone():
     p.wait()
     return p.pid
 
+
+# ---------- transcripts and folders that can't be read ----------
+
+def unreadable(path):
+    path.chmod(0)
+
+
+def dangling(path):
+    path.unlink()
+    path.symlink_to(path.with_name("gone"))
+
+
+def a_folder(path):
+    path.unlink()
+    path.mkdir()
+
+
+as_root = pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+
+
+@pytest.mark.parametrize("spoil", [pytest.param(unreadable, marks=as_root), dangling, a_folder])
+def test_a_transcript_that_cannot_be_read_leaves_the_others_listed(home, spoil):
+    home.transcript(A)
+    spoil(home.transcript(B, "/work/other"))
+    assert set(home.runs()) == {A}
+
+
+@pytest.mark.parametrize("gone", ["the transcript being read", "the other one's folder"])
+def test_a_transcript_deleted_while_walle_reads_leaves_the_other_listed(home, monkeypatch, gone):
+    paths = {home.transcript(A), home.transcript(B, "/work/other")}
+    parse, left = sessions.parse_claude, []
+
+    def parse_after_a_deletion(path):
+        if not left:
+            other, = paths - {path}
+            if gone == "the transcript being read":
+                path.unlink()
+                left.append(other.stem)
+            else:
+                shutil.rmtree(other.parent)
+                left.append(path.stem)
+        return parse(path)
+    monkeypatch.setattr(sessions, "parse_claude", parse_after_a_deletion)
+    assert list(home.runs()) == left
+
+
+@as_root
+def test_an_unreadable_file_history_hides_no_session(home):
+    home.transcript(A)
+    history = home.claude / "file-history"
+    history.mkdir()
+    history.chmod(0)
+    try:
+        assert set(home.runs()) == {A}
+    finally:
+        history.chmod(0o700)
+
+
+def test_a_side_folder_deleted_while_walle_reads_hides_no_session(home, monkeypatch):
+    home.transcript(A)
+    side = home.claude / "session-env" / A
+    side.mkdir(parents=True)
+    where_of = sessions.where_of
+
+    def where(cwd):
+        side.rmdir()
+        return where_of(cwd)
+    monkeypatch.setattr(sessions, "where_of", where)
+    assert set(home.runs()) == {A}
+
+
+# ---------- claude agents fails, with sessions running ----------
 
 @pytest.mark.parametrize("failure", FAILURES)
 def test_a_running_session_stays_out_of_the_trash_when_claude_agents_fails(home, failure, capsys):

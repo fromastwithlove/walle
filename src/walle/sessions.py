@@ -1,5 +1,6 @@
 """Claude Code sessions: finding, state, listing, resuming and trashing them."""
 
+import glob
 import json
 import os
 import re
@@ -212,6 +213,24 @@ def alive(pid):
     return True
 
 
+def folder_name(cwd):
+    """Claude's name in ~/.claude/projects for a session's folder; past 200 characters it cuts it and adds a hash."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
+def unread_in(folder, sessions):
+    """A transcript, or a whole folder of them, of a Claude started in folder or below that walle can't read, so nothing
+    tells whether it runs; None without one."""
+    name, listed = folder_name(folder), {p for s in sessions for p in s["paths"]}
+    for d in glob.glob(os.path.join(glob.escape(str(CLAUDE / "projects")), "*")):
+        found = os.path.basename(d)
+        if found == name or found.startswith(name[:200] if len(name) > 200 else name + "-"):
+            for p in [d, *glob.glob(os.path.join(glob.escape(d), "*.jsonl"))]:
+                if p not in listed and os.path.exists(p) and not os.access(p, os.R_OK):
+                    return p
+    return None
+
+
 def claude_records():
     """Claude's own records of the running sessions, in ~/.claude/sessions. None when they can't tell: an older Claude
     Code doesn't keep them, or a running one's can't be read."""
@@ -224,8 +243,7 @@ def claude_records():
             r = json.loads((CLAUDE / "sessions" / name).read_text())
             if not isinstance(r["sessionId"], str) or not isinstance(r["cwd"], str):
                 return None
-            folder = re.sub(r"[^A-Za-z0-9]", "-", r["cwd"])  # as Claude names it in ~/.claude/projects
-            records.append({**r, "pid": int(pid), "startedAt": float(r.get("startedAt") or 0), "folder": folder})
+            records.append({**r, "pid": int(pid), "startedAt": float(r.get("startedAt") or 0), "folder": folder_name(r["cwd"])})
     except (OSError, ValueError, TypeError, KeyError):
         return None
     return records
@@ -248,7 +266,6 @@ def may_run(path, written, records, jobs):
     if records is None or any(path.stem.startswith(job) for job in jobs):
         return True
     # After /clear an older Claude Code's record keeps the id from before it; the transcript's folder stays the same.
-    # Claude cuts a folder's name after 200 characters and adds a hash.
     name = path.parent.name
     return any(written >= r["startedAt"] and (name == r["folder"] or len(r["folder"]) > 200 and name.startswith(r["folder"][:200]))
                for r in records)
@@ -274,17 +291,21 @@ def claude_sessions():
             pass
     context = load_context()
     sessions = []
-    for path in (CLAUDE / "projects").glob("*/*.jsonl"):
+    # Path.glob raises when a folder goes away meanwhile, before Python 3.13.
+    for path in map(Path, glob.glob(os.path.join(glob.escape(str(CLAUDE / "projects")), "*", "*.jsonl"))):
         sid = path.stem
         if not UUID.match(sid):
             continue
-        st = path.stat()
-        key = f"{st.st_mtime_ns}:{st.st_size}"
-        hit = entries.get(str(path))
-        info = hit["info"] if hit and hit["key"] == key else parse_claude(path)
+        try:
+            st = path.stat()
+            key = f"{st.st_mtime_ns}:{st.st_size}"
+            hit = entries.get(str(path))
+            info = hit["info"] if hit and hit["key"] == key else parse_claude(path)
+        except OSError:  # another user's, a link to a file that's gone, or deleted meanwhile
+            continue
         fresh[str(path)] = {"key": key, "info": info}
         side = path.with_suffix("")
-        extra = [p for p in (side, CLAUDE / "file-history" / sid, CLAUDE / "session-env" / sid) if p.exists()]
+        extra = [p for p in (side, CLAUDE / "file-history" / sid, CLAUDE / "session-env" / sid) if os.path.isdir(p)]
         project, worktree, root, wt_path = where_of(info["cwd"])
         if not info["cwd"]:
             # No folder in the transcript yet: Claude's folder name for the project still ends with it.
@@ -300,7 +321,7 @@ def claude_sessions():
             "firstPrompt": info["firstPrompt"], "cwd": info["cwd"], "project": project,
             "worktree": worktree, "root": root, "worktreePath": wt_path, "branch": info["branch"],
             "startedAt": iso_ms(info["startedAt"]) or int(getattr(st, "st_birthtime", st.st_mtime) * 1000),
-            "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(dir_size(p) if p.is_dir() else p.stat().st_size for p in extra),
+            "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(map(dir_size, extra)),
             "messageCount": info["messages"], "costUSD": info["costUSD"],
             "model": info["model"], "effort": info["effort"], "context": info["context"], "compactions": info["compactions"],
             "contextShare": context_share(context, sid, info["model"], info["context"]), "status": status, "pid": pid, "kind": kind, "isLive": is_live,

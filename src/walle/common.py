@@ -82,6 +82,25 @@ def size(n):
     return f"{n:.0f}T"
 
 
+def append(path, text, limit):
+    """Add text to a log only you can read; one of limit bytes first moves to <name>.1<suffix>, replacing the one there.
+    Never raises: walle goes on without."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            if path.stat().st_size >= limit:
+                os.replace(path, path.with_name(path.stem + ".1" + path.suffix))
+        except FileNotFoundError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, text.encode(errors="backslashreplace"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def sh_quote(p):
     return "'" + p.replace("'", "'\\''") + "'"
 
