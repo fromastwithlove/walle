@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .common import CLAUDE, HOME
-from .sessions import QUESTION_TOOLS, STATES, save_context
+from .sessions import QUESTION_TOOLS, STATES, open_argv, save_context
 
 
 # The list's width: a share of the window ("20%") or columns ("52"); a share never goes below 36 columns.
@@ -389,11 +389,8 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None, prompt=None):
     if existing is None:
         if new:
             argv, name = (["claude", "-n", label], label) if label else (["claude"], f"new: {s['project']}")
-        elif s.get("kind") == "background" and s["isLive"]:
-            # Already running in Claude's background service: connect to it instead of starting a copy.
-            argv, name = ["claude", "attach", s["id"]], s["title"]
         else:
-            argv, name = ["claude", "--resume", s["id"]], s["title"]
+            argv, name = open_argv(s), s["title"]
         argv = with_hooks(argv) + ([prompt] if new and prompt else [])
         r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(argv))
         existing = r.stdout.strip()

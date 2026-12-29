@@ -23,7 +23,7 @@ TURN_ENDS = ("turn_duration", "stop_hook_summary", "local_command")
 STATES = {"working": "working", "permission": "needs your OK", "asking": "asks you", "idle": "waiting for you"}
 SPINNER = "·✢✳✶✻✽✻✶✳✢"  # Claude's own, there and back
 MARKS = {"working": "✻", "permission": "!", "asking": "!"}
-FINISHED = ("exited", "completed", "stopped", "done")
+FINISHED = ("exited", "completed", "stopped", "done", "failed")
 AGENTS_TIMEOUT = 20  # seconds
 
 
@@ -170,7 +170,7 @@ def context_share(context, sid, model, tokens):
 
 
 def claude_live():
-    """sessionId -> (status, pid, kind, waitingFor); status 'busy', 'waiting', 'idle', ... or 'exited' for finished background ones.
+    """sessionId -> (status, pid, kind, waitingFor); status 'busy', 'waiting', 'idle', ... or one of FINISHED for finished background ones.
     None, with agents_error() saying why, when Claude Code doesn't tell."""
     global _agents_error, _last_live
     try:
@@ -182,8 +182,15 @@ def claude_live():
         rows = json.loads(r.stdout)
         if not isinstance(rows, list):
             raise ValueError
-        _last_live = {r["sessionId"]: (r.get("status") or "running", r.get("pid"), r.get("kind"), r.get("waitingFor"))
-                      for r in rows if r.get("sessionId")}
+        live = {}
+        for r in rows:
+            sid, status, pid = r.get("sessionId"), r.get("status"), r.get("pid")
+            if not status:
+                status = r["state"] if pid is None and r.get("state") in FINISHED else "running"
+            # A finished background session that was reopened is listed twice, in no promised order: the running one counts.
+            if sid and (sid not in live or status not in FINISHED):
+                live[sid] = (status, pid, r.get("kind"), r.get("waitingFor"))
+        _last_live = live
         _agents_error = None
         return _last_live
     except subprocess.TimeoutExpired:
@@ -420,6 +427,11 @@ def find(sessions, ref):
     return hits[0]
 
 
+def open_argv(s):
+    """Claude on session s: a background one goes on in Claude's background service, instead of as a second session here."""
+    return ["claude", "attach" if s.get("kind") == "background" else "--resume", s["id"]]
+
+
 def resume_command(s):
     cmd = f"claude --resume {s['id']}"
     cwd = s["cwd"] if s["cwd"] and os.path.isdir(s["cwd"]) else None
@@ -475,9 +487,10 @@ def move_to_trash(todo):
             continue
         if s["status"]:
             # A finished background session: let Claude Code drop it from its list and remove its worktree safely.
+            # By its full id: before 2.1.354, which refuses that, another session's uncommitted changes could go along.
             r = subprocess.run(["claude", "rm", s["id"]], capture_output=True, text=True)
             if r.returncode != 0:
-                errors.append(f"kept {s['ref']}: claude rm refused: {(r.stderr or r.stdout).strip()[:200]}")
+                errors.append(f"kept {s['ref']}: claude rm refused: {(r.stderr or r.stdout).strip()}")
                 continue
         paths = [p for p in s["paths"] if os.path.exists(p)]
         r = subprocess.run(["/usr/bin/trash", *paths], capture_output=True, text=True)

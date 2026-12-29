@@ -168,6 +168,15 @@ for a session in a subfolder, or when the folder is gone.
 Claude's background sessions are listed too; a background one opens with
 .Ql claude attach .
 Deleted sessions go to the macOS Trash, so Finder can bring them back.
+A background session can be deleted once it has finished and its process has
+ended, with Claude Code 2.1.354 or later.
+walle has
+.Ql claude rm
+do it, which also removes the worktree Claude made for the session, for good,
+with the files git ignores there; it refuses while that has uncommitted changes
+or unpushed commits, and
+.Nm Cm trash
+says why.
 .Pp
 .Sq tab
 switches the list to your issues: the Linear cycle you're in and the GitHub
