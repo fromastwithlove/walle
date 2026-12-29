@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -9,7 +10,7 @@ from socketserver import TCPServer
 import pytest
 
 from conftest import commit, git
-from walle import worktrees
+from walle import sessions, worktrees
 from walle.common import WalleError, size
 from walle.worktrees import (
     add_worktree, branch_types, clean_branch, clean_name, cleanup_plan, create_worktree, do_cleanup, lookup, parse_spec,
@@ -266,6 +267,53 @@ def test_clean_refuses_while_a_session_may_run_there(repo, monkeypatch):
     wt, _, _ = create_worktree(str(repo), "ABC-5")
     with pytest.raises(WalleError, match=r"1 session\(s\) in ABC-5 may still run, as claude agents failed: no answer in 20 s"):
         cleanup_plan(wt, [session(wt, live=None), session(repo)])
+
+
+@pytest.fixture
+def transcript(tmp_path, monkeypatch):
+    """Makes the transcript of a session Claude started in a folder; mode is the file's."""
+    monkeypatch.setattr(sessions, "CLAUDE", tmp_path / ".claude")
+
+    def make(cwd, mode=0):
+        path = tmp_path / ".claude" / "projects" / re.sub("[^A-Za-z0-9]", "-", os.path.realpath(cwd)) / "a.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+        path.chmod(mode)
+        return path
+    return make
+
+
+as_root = pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+
+
+@as_root
+@pytest.mark.parametrize("folder", ["", "/ios"])
+def test_clean_keeps_a_worktree_with_a_transcript_walle_cannot_read(repo, transcript, folder):
+    wt, _, _ = create_worktree(str(repo), "ABC-7")
+    transcript(wt + folder)
+    with pytest.raises(WalleError, match="may still run in ABC-7.*a.jsonl"):
+        cleanup_plan(wt, [])
+
+
+@as_root
+def test_clean_keeps_a_worktree_whose_transcripts_folder_walle_cannot_read(repo, transcript):
+    wt, _, _ = create_worktree(str(repo), "ABC-7")
+    folder = transcript(wt).parent
+    folder.chmod(0)
+    try:
+        with pytest.raises(WalleError, match="may still run in ABC-7"):
+            cleanup_plan(wt, [])
+    finally:
+        folder.chmod(0o700)
+
+
+def test_clean_goes_by_the_session_of_a_transcript_walle_read_before_and_ignores_other_folders(repo, transcript):
+    wt, _, _ = create_worktree(str(repo), "ABC-7")
+    read_before = transcript(wt)
+    transcript(wt + "1")
+    transcript(wt + "/ios").unlink()
+    (read_before.parent / "b.jsonl").symlink_to("gone")
+    assert cleanup_plan(wt, [{**session(wt), "paths": [str(read_before)]}])["name"] == "ABC-7"
 
 
 def test_clean_deletes_a_merged_branch_with_caches_and_sessions(repo, monkeypatch):

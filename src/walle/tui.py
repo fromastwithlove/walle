@@ -13,7 +13,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from . import statelog
-from .common import HOME, WalleError, age, size
+from .common import HOME, WalleError, age, append, size
 from .sessions import (
     SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
     next_needing, next_on_issues, note_marks, project_roots, session_state, session_to_open, shown_since, tree,
@@ -42,6 +42,7 @@ POLL = 100  # ms between looks at what the worker swapped in, while no key comes
 # What the worker reads into the list's data; nothing else changes them.
 LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside", "asked", "entered",
         "looks")
+ERRORS_LIMIT = 1024 * 1024  # bytes before errors.log moves to errors.1.log
 MESSAGE_FOR = 10  # s a message stays in tmux, where keys often go to Claude rather than the list
 MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
 
@@ -167,9 +168,7 @@ class SafeScreen:
 def log_error():
     import traceback
     path = HOME / ".cache" / "walle" / "errors.log"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a") as f:
-        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc() + "\n")
+    append(path, time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc() + "\n", ERRORS_LIMIT)
     return path
 
 
@@ -401,7 +400,7 @@ def tui():
     def worker():
         """The background worker: the pane scan several times a second, and a full reload when the panes change, when
         asked, or every REFRESH seconds; the key loop only reads keys and draws."""
-        due = time.time() + REFRESH
+        due, tried = time.time() + REFRESH, 0
         while not stop.is_set():
             wake.wait((0.25 if view.get("spinning") else 1) if tmux_mode else None)
             wake.clear()
@@ -410,11 +409,16 @@ def tui():
                     live = {k: view[k] for k in LIVE if k in view}
                     asked, soon, loaded = asks["asked"], asks["soon"], False
                 changed = tmux_mode and scan(live)
-                if asked > asks["done"] or changed or (tmux_mode and time.time() >= due):
+                if asked > tried or changed or (tmux_mode and time.time() >= due):
                     with lock:
                         asks["soon"] = asks["soon"] and not soon
-                    load(live)
-                    loaded, due = True, time.time() + (2.5 if soon else REFRESH)
+                    # Noted before the load, so one that fails isn't tried again at once for the same request or panes.
+                    tried, view["sig"] = asked, live.get("sig")
+                    try:
+                        load(live)
+                        loaded = True
+                    finally:
+                        due = time.time() + (2.5 if soon else REFRESH)
                 note(live)
                 publish(live, asked if loaded else None)
                 if loaded:
@@ -492,7 +496,7 @@ def tui():
         for pane, state in live["states"].items():
             if seen.get(pane, (None,))[0] != state:
                 seen[pane] = (state, now)
-        changed, live["sig"], live["seen"] = sig != live.get("sig"), sig, seen
+        changed, live["sig"], live["seen"] = sig != live.get("sig", sig), sig, seen
         # No hook fires on Esc; the transcript says at once that the turn ended.
         by_ref = {x["ref"]: x for x in live.get("all", [])}
         for ref, pane in live.get("pane_of", {}).items():
@@ -991,11 +995,14 @@ def tui():
             curses.use_default_colors()
         palette.update(make_palette(curses, view["theme"]))
         draw(stdscr, [])
-        live = {}
-        load(live)
-        publish(live)
-        fetch_issues()
-        check_origins()
+        try:
+            live = {}
+            load(live)
+            publish(live)
+            fetch_issues()
+            check_origins()
+        except Exception:
+            view["msg"] = f"Something went wrong; details in {log_error()}"
         threading.Thread(target=worker, daemon=True).start()
         try:
             while True:

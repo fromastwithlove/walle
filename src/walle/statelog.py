@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from .common import HOME
+from .common import HOME, append
 
 
 def state_home():
@@ -40,21 +40,7 @@ def write(rows, cwds, now=None, path=None):
     """Append one line per (session, from, to) in rows; cwds is {id: folder}. Never raises: the list goes on without."""
     if not rows or not enabled():
         return
-    path = path or LOG
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if now is None else now))
     text = "".join(json.dumps({"time": stamp, "session": sid, "cwd": cwds.get(sid), "from": old, "to": new}) + "\n"
                    for sid, old, new in rows)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            if path.stat().st_size >= LIMIT:
-                os.replace(path, path.with_name(path.stem + ".1" + path.suffix))
-        except FileNotFoundError:
-            pass
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, text.encode())
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
+    append(path or LOG, text, LIMIT)

@@ -912,7 +912,11 @@ Gitignored files to copy into a new worktree, one per line.
 .It Pa ~/.cache/walle
 The cache: the issues from the last fetch
 .Pq Pa issues.json , No readable only by you ,
-the session index and the context sizes; deleting it is safe.
+the session index, the context sizes and the details of errors in the list
+.Pq Pa errors.log ,
+which moves to
+.Pa errors.1.log
+at 1 MB; deleting it is safe.
 .It Pa ~/.local/state/walle/states.jsonl
 The state log, in
 .Pa $XDG_STATE_HOME/walle
@@ -989,6 +993,14 @@ With
 .Ql WALLE_CLAUDE_TUI=fullscreen
 there are no copies, but tmux keeps no history of Claude either; it scrolls
 and searches with its own keys.
+.It
+A session whose transcript in
+.Pa ~/.claude/projects
+can't be read, for example one that belongs to another user after
+.Ql sudo claude ,
+is left out of the list, or stays as it was when walle last read it.
+As it may still run, its worktree can't be removed until the file is readable or
+gone.
 .It
 The marks change as Claude works; new sessions, model, context and cost
 follow within 10 seconds, the selected folder's git state within 5, and that
