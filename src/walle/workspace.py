@@ -206,6 +206,34 @@ def tmux(*args):
     return subprocess.run(tmux_argv(*args), capture_output=True, text=True, env=tmux_env())
 
 
+def literal(text):
+    """text as a tmux argument kept as it is, where tmux expands formats and takes a final ; as the command's end."""
+    # Not ##: tmux leaves ##[ as it is.
+    text = text.replace("#", "#{a:35}")
+    return text[:-1] + "\\;" if text.endswith(";") else text
+
+
+def window_name(title):
+    """The name a window gets for a title: tmux 3.8 refuses control characters."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", title)[:30]
+
+
+def shown_name(name):
+    """A window's name as tmux prints it, without the backslashes it adds: before \\, and up to 3.4 before $name."""
+    return re.sub(r"\\+(\$)|\\(.)", r"\1\2", name)
+
+
+def new_window(name, cwd, *command):
+    """Open a window out of sight; returns its pane, or "" and tmux's error."""
+    name = window_name(name)
+    r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", literal(name), "-c", literal(cwd), *command)
+    pane = r.stdout.strip()
+    if pane and "\\" in name:
+        # Up to 3.6 new-window keeps a backslash as it is, while the status bar expects it doubled, as rename-window does.
+        tmux("rename-window", "-t", pane, "--", literal(name))
+    return pane, r.stderr.strip()[:150]
+
+
 def prefix_label():
     """The tmux prefix as the hints show it, like tmux.conf's @walle_prefix: ^A, or tmux's name for another key."""
     key = tmux("show", "-gv", "prefix").stdout.strip() if in_tmux() else ""
@@ -299,9 +327,10 @@ def sync_window_names(sessions):
             ref, _, command, cwd = held[0]
             shell = not titles.get(ref) and command in SHELLS
             want = titles.get(ref) or (folder_name(cwd) if shell else command or "shell")
-        want = want[:30]
-        if want != w["name"]:
-            tmux("rename-window", "-t", window, want)
+        want = window_name(want)
+        # Without backslashes, as how many tmux adds depends on its version.
+        if want.replace("\\", "") != w["name"].replace("\\", ""):
+            tmux("rename-window", "-t", window, "--", literal(want))
         if shell and w["shell"] != "1":
             tmux("set-option", "-w", "-t", window, "@walle_shell", "1")
         elif not shell and w["shell"]:
@@ -381,10 +410,9 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None, prompt=None):
     cwd = cwd or (s["cwd"] if s and s.get("cwd") and os.path.isdir(s["cwd"]) else str(HOME))
     existing = None if new or shell else find_pane(s, panes)
     if existing is None and shell:
-        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", folder_name(cwd), "-c", cwd)
-        existing = r.stdout.strip()
+        existing, error = new_window(folder_name(cwd), cwd)
         if not existing:
-            return f"tmux couldn't start a shell: {r.stderr.strip()[:150]}"
+            return f"tmux couldn't start a shell: {error}"
         tmux("set-option", "-w", "-t", existing, "@walle_shell", "1")
     if existing is None:
         if new:
@@ -392,10 +420,9 @@ def tmux_open(s, new=False, shell=False, cwd=None, label=None, prompt=None):
         else:
             argv, name = open_argv(s), s["title"]
         argv = with_hooks(argv) + ([prompt] if new and prompt else [])
-        r = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name[:30], "-c", cwd, shlex.join(argv))
-        existing = r.stdout.strip()
+        existing, error = new_window(name, cwd, shlex.join(argv))
         if not existing:
-            return f"tmux couldn't start it: {r.stderr.strip()[:150]}"
+            return f"tmux couldn't start it: {error}"
     if existing == me:
         return "That's this pane."
     if not new and not shell:
@@ -422,11 +449,13 @@ def open_popup(root, result, preset=None):
     me = my_pane()
     size = tmux("display-message", "-p", "-t", me, "#{window_width} #{window_height}").stdout.split()
     width, height = (int(size[0]), int(size[1])) if len(size) == 2 else (80, 24)
+    # The title is expanded and then drawn, where ## stands for #.
+    name = Path(root).name.replace("#", "#{a:35}#{a:35}")
     command = shlex.join([walle_bin(), "_worktree", root, "--pane", me, "--result", result]
                          + (["--preset", json.dumps(preset)] if preset else []))
     return subprocess.Popen(
-        tmux_argv("display-popup", "-t", me, "-E", "-b", "rounded", "-S", f"fg={BRAND}", "-d", root,
-                  "-T", f"#[fg={BRAND},bold] New worktree #[nobold,fg=default]in {Path(root).name} ",
+        tmux_argv("display-popup", "-t", me, "-E", "-b", "rounded", "-S", f"fg={BRAND}", "-d", literal(root),
+                  "-T", f"#[fg={BRAND},bold] New worktree #[nobold,fg=default]in {name} ",
                   "-w", str(min(76, width - 2)), "-h", str(min(18, height - 2)), command),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=tmux_env())
 
@@ -450,7 +479,7 @@ def ensure_sidebar(window):
         tmux("join-pane", "-h", "-b", "-f", "-l", str(side_width(window)), "-s", sidebar["pane"], "-t", left)
         tmux("select-pane", "-t", sidebar["pane"])
         return
-    r = tmux("split-window", "-h", "-b", "-f", "-l", str(side_width(window)), "-t", left, "-c", str(HOME),
+    r = tmux("split-window", "-h", "-b", "-f", "-l", str(side_width(window)), "-t", left, "-c", literal(str(HOME)),
              "-P", "-F", "#{pane_id}", self_command())
     pane = r.stdout.strip()
     tmux("set-option", "-p", "-t", pane, "@agents_role", "sidebar")
@@ -477,7 +506,7 @@ def cmd_tmux():
         start = Path(os.environ.get("WALLE_START") or os.getcwd()).expanduser()
         cols, rows = shutil.get_terminal_size((200, 50))
         tmux("new-session", "-d", "-s", TMUX_SESSION, "-n", "walle", "-x", str(cols), "-y", str(rows),
-             "-c", str(start if start.is_dir() else HOME))
+             "-c", literal(str(start if start.is_dir() else HOME)))
     window = tmux("display-message", "-p", "-t", f"={TMUX_SESSION}:", "#{window_id}").stdout.strip()
     ensure_sidebar(window)
     if in_tmux():
@@ -526,7 +555,7 @@ def reload_workspace():
     tmux("source-file", str(TMUX_CONF))
     for p in tmux_panes():
         if p["role"] == "sidebar":
-            tmux("respawn-pane", "-k", "-t", p["pane"], "-c", str(HOME), self_command())
+            tmux("respawn-pane", "-k", "-t", p["pane"], "-c", literal(str(HOME)), self_command())
     return True
 
 
@@ -537,7 +566,7 @@ def workspace_panes():
         return None
     panes = [(line.split("\t") + [""] * 4)[:4] for line in r.stdout.splitlines()]
     # Claudes started by walle report their state through its hooks; for anything else, what runs in the pane.
-    return [(STATES.get(state, command or "?"), name) for role, state, name, command in panes if role != "sidebar"]
+    return [(STATES.get(state, command or "?"), shown_name(name)) for role, state, name, command in panes if role != "sidebar"]
 
 
 def describe_panes(rows):
