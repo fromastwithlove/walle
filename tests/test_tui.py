@@ -1,4 +1,5 @@
 import curses
+import json
 import re
 import signal
 import subprocess
@@ -9,11 +10,14 @@ from pathlib import Path
 
 import pytest
 
+from conftest import git
 from walle import tui
 from walle.cells import width
+from walle.common import WalleError
 from walle.tui import (
     HELP, HELP_COLUMN, LABEL, context_role, done_line, ends_role, flow, help_rows, status_look, worktree_badges
 )
+from walle.worktrees import cleanup_plan, quiet_git
 
 
 @pytest.mark.parametrize("status, stage, look", [
@@ -176,7 +180,7 @@ def press(monkeypatch, tmp_path):
                "root": str(tmp_path)} for n, title in ((1, "Fix login crash"), (2, "Dark mode"), (3, "Settings screen"))]
     cache = {"sources": {"github:my-app": {"items": issues, "at": 0, "error": None},
                          f"github:{tmp_path}": {"items": [], "at": 0, "error": None, "done": {"GH-2": DONE}}}}
-    for name, value in {"in_tmux": lambda: False, "all_sessions": lambda: sessions, "agents_error": lambda: None,
+    for name, value in {"in_tmux": lambda: False, "all_sessions": lambda: [*sessions], "agents_error": lambda: None,
                         "project_roots": lambda s: [str(tmp_path)], "listed_worktrees": lambda r: {},
                         "load_cache": lambda: cache, "refresh_issues": lambda r, c: cache, "known_repos": lambda s: [],
                         "team_roots": lambda r: {}, "git_state": lambda cwd: None, "prune_deleted": lambda root: False, "detect": lambda: "dark"}.items():
@@ -606,7 +610,8 @@ def workspace(press, monkeypatch):
         return w.panes, {}, {}, {}, None, ""
 
     def get_wch(screen):
-        assert time.time() < deadline, screen.text()
+        if time.time() > deadline:
+            pytest.fail(f"no {w.steps[0][0]!r} in time:\n{screen.text()}")  # the list survives an AssertionError
         w.screen = screen.text()
         if not w.steps:
             raise SystemExit
@@ -676,6 +681,209 @@ def test_the_list_opens_when_its_first_load_fails_and_fills_once_one_works(works
         workspace.failing = False
     workspace.run((FAILED, recover), ("Bug one", lambda: None))
     assert "Looking for sessions…" in opened[0] and "No sessions." not in opened[0]
+
+
+# ---------- removing a worktree ----------
+
+@pytest.fixture
+def removal(workspace, press, monkeypatch, tmp_path):
+    """The list in a made-up workspace with the worktree GH-3, no session in it. Its check ends once go is set, with the
+    refusal when there's one, and its removal once gone is; removed and opened have what was."""
+    class Removal:
+        refusal, fetch, flushed = None, None, 0
+        go, gone, removed, opened = threading.Event(), threading.Event(), [], []
+        folder = tmp_path / ".worktrees" / "GH-3"
+
+        def run(self, *steps):
+            """Presses ⌫ on GH-3, then goes through steps, (text to wait for, a key or what to do)."""
+            act = lambda do: do if callable(do) else lambda: do
+            return workspace.run(*[(wait, act(do)) for wait, do in (("GH-3", "G"), ("❯   ⑂ GH-3", "\x7f"), *steps)])
+
+        def check(self, folder, sessions, fetch):
+            self.fetch = fetch
+            assert self.go.wait(10)
+            if self.refusal:
+                raise WalleError(self.refusal)
+            return {"name": "GH-3", "wt": folder, "root": str(tmp_path), "sessions": [], "summary": "Remove GH-3: folder?"}
+
+        def remove(self, plan):
+            assert self.gone.wait(10)
+            self.removed.append(plan["name"])
+            return "Removed GH-3."
+
+        def flush(self):
+            self.flushed += 1
+
+    r = Removal()
+    r.folder.mkdir(parents=True)
+    for name, value in {"listed_worktrees": lambda roots: {str(tmp_path): [("GH-3", str(r.folder))]}, "cleanup_plan": r.check,
+                        "do_cleanup": r.remove, "tmux_open": lambda s, **kw: r.opened.append(s["title"])}.items():
+        monkeypatch.setattr(tui, name, value)
+    monkeypatch.setattr(curses, "flushinp", r.flush)
+    yield r
+    r.go.set()
+    r.gone.set()
+
+
+def test_the_list_moves_searches_and_opens_sessions_during_a_check_and_a_removal(removal):
+    def search_and_open(line):
+        return ((line, "/"), (line, "A"), ("/ A", "n"), ("/ An", "\n"), (line, "g"), ("❯ my-app", "j"), ("❯ !", "\n"),
+                (line, "/"), ("/ An", "\x15"), ("GH-2", "\n"))
+
+    removal.run(*search_and_open("Checking GH-3…"), ("Checking GH-3…", removal.go.set), ("Remove GH-3: folder? y/n", "y"),
+                *search_and_open("Removing GH-3…"), ("Removing GH-3…", removal.gone.set), ("Removed GH-3.", None))
+    assert removal.opened == ["Ant", "Ant"]
+    assert removal.removed == ["GH-3"]
+
+
+def test_keys_pressed_before_the_question_do_not_answer_it(removal):
+    screen = removal.run(("Checking GH-3…", "y"), ("Checking GH-3…", "\x7f"), ("One worktree at a time.", removal.go.set),
+                         ("Remove GH-3: folder? y/n", None))
+    assert "Remove GH-3: folder? y/n" in screen
+    assert removal.flushed == 1 and removal.removed == []
+
+
+def test_the_question_waits_while_you_type_a_search_and_drops_the_keys_before_it_again(removal):
+    removal.gone.set()
+    screen = removal.run(("esc gives up", "/"), ("/ ", removal.go.set), ("/ ", "y"), ("/ y", "\x1b"),
+                         ("Remove GH-3: folder? y/n", "/"), ("/ ", "y"), ("/ y", "\x1b"), ("Remove GH-3: folder? y/n", None))
+    assert "Remove GH-3" in screen
+    assert removal.flushed == 2 and removal.removed == []
+
+
+def test_a_y_for_another_question_does_not_remove_the_worktree(removal, monkeypatch):
+    monkeypatch.setattr(tui, "close_session", lambda s: f"Closed {s['title']}.")
+    removal.go.set()
+    screen = removal.run(("Remove GH-3: folder? y/n", "g"), ("❯ my-app", "j"), ("❯ !", "x"), ("Close “Ant”?", "y"),
+                         ("Closed Ant.", None))
+    assert "Remove GH-3: folder? y/n" in screen
+    # Closing asks after a flush of its own; the removal's question then drops what was pressed before it came back.
+    assert removal.flushed == 3 and removal.removed == []
+
+
+@pytest.mark.parametrize("key", ["n", "N", "\x1b"])
+def test_n_and_esc_keep_the_worktree(removal, key):
+    removal.go.set()
+    screen = removal.run(("Remove GH-3: folder? y/n", key), ("Kept it.", None))
+    assert "Remove GH-3" not in screen and removal.removed == [] and removal.opened == []
+
+
+@pytest.mark.parametrize("tmux", [True, False])
+def test_esc_gives_up_on_the_check_and_its_answer_is_dropped(removal, workspace, monkeypatch, tmux):
+    monkeypatch.setattr(tui, "in_tmux", lambda: tmux)
+    screen = removal.run(("esc gives up", "\x1b"), ("Gave up on removing GH-3.", removal.go.set), ("GH-3", "g"),
+                         ("❯ my-app", "j"), ("❯ !", None))
+    assert "Remove GH-3" not in screen and "Checking" not in screen and removal.removed == []
+
+
+def test_a_check_that_refuses_says_why(removal):
+    removal.refusal = "GH-3 has uncommitted changes (1 modified); commit or stash them first."
+    removal.go.set()
+    screen = removal.run((removal.refusal, None))
+    assert "Checking" not in screen and "y/n" not in screen
+
+
+def test_opening_the_worktree_gives_up_on_its_check_but_waits_for_its_removal(removal):
+    screen = removal.run(("Checking GH-3…", "\n"), ("Started a new session in GH-3", None))
+    assert "Checking" not in screen and removal.opened == ["GH-3"]
+    removal.go.set()
+    removal.run(("Remove GH-3: folder? y/n", "y"), ("Removing GH-3…", "\n"), ("GH-3 is being removed.", None))
+    assert removal.opened == ["GH-3"]
+
+
+def test_an_issue_whose_worktree_is_being_removed_does_not_open_it(removal, monkeypatch):
+    monkeypatch.setattr(tui, "worktree_of", lambda i, root: str(removal.folder) if i["key"] == "GH-3" else None)
+    removal.go.set()
+    removal.run(("Remove GH-3: folder? y/n", "y"), ("Removing GH-3…", "\t"), ("Settings screen", "G"), ("❯", "\n"),
+                ("GH-3 is being removed.", None))
+    assert removal.opened == []
+
+
+@pytest.mark.parametrize("tmux", [True, False])
+def test_a_session_started_since_the_check_keeps_the_worktree(removal, press, monkeypatch, tmux):
+    def start():
+        press.sessions.append({**press.sessions[0], "title": "Eel", "ref": "claude:Eel", "id": "Eel", "cwd": str(removal.folder),
+                               "worktree": "GH-3", "worktreePath": str(removal.folder)})
+    monkeypatch.setattr(tui, "in_tmux", lambda: tmux)
+    removal.go.set()
+    removal.gone.set()
+    removal.run(("Remove GH-3: folder? y/n", start), ("Remove GH-3: folder? y/n", "y"), ("1 session(s) still run in GH-3; close them first (x).", None))
+    assert removal.removed == []
+
+
+def test_the_form_gives_up_on_the_check_of_the_worktree_it_opens_and_waits_for_a_removal(removal, monkeypatch):
+    forms = []
+
+    def form(stdscr, root, *args):
+        forms.append(root)
+        return {"cwd": str(removal.folder), "label": "GH-3", "prompt": None, "notes": []}
+    monkeypatch.setattr("walle.popup.worktree_form", form)
+    monkeypatch.setattr(tui, "popup_ok", lambda: False)
+    monkeypatch.setattr(tui, "tmux_open", lambda s, **kw: None)
+    removal.go.set()
+    screen = removal.run(("Remove GH-3: folder? y/n", "t"), ("Started “GH-3”.", None))
+    assert "Remove GH-3" not in screen and len(forms) == 1
+    removal.run(("Remove GH-3: folder? y/n", "y"), ("Removing GH-3…", "t"), ("GH-3 is being removed.", None))
+    assert len(forms) == 1
+
+
+def test_the_popup_gives_up_on_the_check_of_the_worktree_it_opens(removal, monkeypatch):
+    def popup(root, name, path, preset):
+        Path(path).write_text(json.dumps({"msg": "Reusing .worktrees/GH-3.", "selref": f"worktree:{removal.folder}"}))
+        return types.SimpleNamespace(poll=lambda: 0, returncode=0)
+    monkeypatch.setattr(tui, "popup_ok", lambda: True)
+    monkeypatch.setattr(tui, "open_popup", popup)
+    removal.go.set()
+    screen = removal.run(("Remove GH-3: folder? y/n", "t"), ("Reusing .worktrees/GH-3.", None))
+    assert "Remove GH-3" not in screen
+
+
+def test_ctrl_c_is_ignored_during_a_removal_and_works_again_after(removal, monkeypatch):
+    now = [signal.default_int_handler]
+
+    def handle(number, handler):
+        old, now[0] = now[0], handler
+        return old
+    monkeypatch.setattr(tui, "in_tmux", lambda: False)
+    monkeypatch.setattr(signal, "signal", handle)
+    removal.go.set()
+    during = []
+    removal.run(("Remove GH-3: folder? y/n", "y"), ("Removing GH-3…", lambda: during.append(now[0]) or removal.gone.set()), ("Removed GH-3.", None))
+    assert during == [signal.SIG_IGN] and now == [signal.default_int_handler]
+
+
+def test_walle_waits_for_a_removal_before_it_ends(removal, workspace, press, monkeypatch, capsys):
+    monkeypatch.setattr(tui, "in_tmux", lambda: False)
+    removal.go.set()
+
+    def leave():
+        threading.Timer(0.2, removal.gone.set).start()
+        return "q"
+    workspace.steps = [(wait, lambda key=key: key) for wait, key in (("GH-3", "G"), ("❯   ⑂ GH-3", "\x7f"), ("y/n", "y"))]
+    workspace.steps.append(("Removing GH-3…", leave))
+    workspace.since = 0
+    press("")
+    assert removal.removed == ["GH-3"]
+    assert capsys.readouterr().out.splitlines() == ["Removing GH-3…", "Removed GH-3."]
+
+
+def test_a_slow_fetch_does_not_hold_up_the_list_and_cannot_ask_for_a_password(removal, repo, tmp_path, monkeypatch):
+    wt, go = repo / ".worktrees" / "APP-1", tmp_path / "go"
+    git(repo, "worktree", "add", "-q", "-b", "feature/APP-1", str(wt))
+    git(wt, "push", "-q", "-u", "origin", "feature/APP-1")
+    ssh = tmp_path / "ssh"
+    ssh.write_text(f"#!/bin/sh\nuntil [ -e '{go}' ]; do sleep 0.05; done\nexit 255\n")
+    ssh.chmod(0o755)
+    git(repo, "config", "core.sshCommand", str(ssh))
+    git(repo, "remote", "set-url", "origin", "ssh://host.invalid/app.git")
+    fetched = []
+    monkeypatch.setattr(tui, "cleanup_plan", lambda folder, sessions, fetch: fetched.append(fetch) or cleanup_plan(str(wt), [], fetch))
+    try:
+        removal.run(("Checking GH-3…", "g"), ("❯ my-app", "G"), ("❯   ⑂ GH-3", go.touch),
+                    ("Remove APP-1: folder, branch deleted (merged into origin/main as of the last fetch; couldn't fetch origin)? y/n", None))
+    finally:
+        go.touch()
+    assert fetched == [quiet_git]
 
 
 @pytest.fixture

@@ -237,8 +237,13 @@ merged into the default branch (also squashed or rebased), or with every commit
 on a remote branch.
 A branch whose remote branch was deleted without a merge stays, since it may be
 the only copy of its commits.
+It fetches
+.Ql origin
+first, and when that fails it says so, as what it knows about the branch may
+then be out of date.
 It shows what it will remove and asks first, unless
 .Fl -yes .
+A branch that gets a commit after that stays.
 It refuses while a session runs there, or may run there, or anything is
 uncommitted.
 .It Cm list
@@ -391,7 +396,25 @@ a shell in that folder
 close a running session
 .It ⌫
 delete a session (to the Trash); on a worktree, remove it like
-.Cm clean
+.Cm clean ,
+one at a time.
+The list goes on working meanwhile.
+.Sq esc
+gives up on the check, and so does opening something in the worktree.
+Once the question shows,
+.Sq y
+removes the worktree,
+.Sq n
+or
+.Sq esc
+keeps it, and every other key does what it always does; while you type a search,
+the question waits.
+Git and ssh can't ask for a password or passphrase there: without a stored one
+the question says that
+.Ql origin
+couldn't be fetched.
+Outside tmux, walle finishes a removal before it quits or starts Claude, and
+Ctrl-C does nothing until then
 .It space
 mark a session;
 .Sq ⌫
