@@ -632,9 +632,7 @@ def tui():
     def confirm(stdscr, items, question):
         """Ask question and wait for its key, with a removal's own question out of sight; True on y."""
         view["msg"], view["question"] = question, False
-        draw(stdscr, items)
-        # Keys pressed while the list was busy mustn't answer the question.
-        curses.flushinp()
+        draw(stdscr, items, asks_now=True)
         answers = []
         while True:
             try:
@@ -766,11 +764,11 @@ def tui():
         where = [("⑂ ", C["tag"] if folder else C["success"]), (repo_name(root) if root else "?", C["text"])]
         return [status, where] + ([[("◷ ", C["muted"]), (ago(cur["updated"]), C["muted"])]] if cur.get("updated") else [])
 
-    def draw(real, items):
+    def draw(real, items, asks_now=False):
         with lock:
-            paint(real, items)
+            paint(real, items, asks_now)
 
-    def paint(real, items):
+    def paint(real, items, asks_now):
         real.erase()
         stdscr = SafeScreen(real)
         h, w = stdscr.getmaxyx()
@@ -1080,6 +1078,9 @@ def tui():
             real.move(*cursor)
         else:
             curses.curs_set(0)
+        if asks_now:
+            # Keys pressed before the question shows mustn't answer it, and one pressed as soon as it does must.
+            curses.flushinp()
         stdscr.refresh()
         # Redraw soon while a git check runs or a session works, so the result and the spinner show without a key press.
         wait = 250 if git_busy or view["fetching"] or (job and job["stage"] != "ask") or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
@@ -1347,10 +1348,7 @@ def tui():
                     view["sel"] = refs.index(view["selref"])
                 view["sel"] = min(view["sel"], max(0, len(items) - 1))
                 asked, view["question"] = view["question"], check_removal()
-                draw(stdscr, items)
-                if view["question"] and not asked:
-                    # Keys pressed before the question showed mustn't answer it.
-                    curses.flushinp()
+                draw(stdscr, items, asks_now=view["question"] and not asked)
                 drawn = view["gen"]
             answers = []
             while True:
