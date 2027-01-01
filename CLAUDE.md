@@ -11,12 +11,12 @@ A tmux workspace for Claude Code, in plain Python (3.9+, no packages) with curse
 This file holds what's always true. The rest is loaded where it's needed:
 
 - **Before you start on an issue, a bug fix or a feature, use the `work-on-issue` skill.** Before you create or edit an issue, use `write-issue`. Their steps aren't optional, however small the change.
-- `.claude/rules/` has the rules for parts of the code: `deleting.md`, `speed.md`, `screen.md`, `tests.md`. They load when you open a matching file with the Read tool, not through the shell: then read them yourself.
+- `.claude/rules/` has the rules for parts of the code: `deleting.md`, `speed.md`, `screen.md`, `tests.md`. They load when you read or change a matching file with Read, Edit or Write, or read one with `cat` or `head`, but not when a shell command such as `sed -i` changes it: read them yourself before you start.
 - `.claude/agents/reviewer.md` is the sceptical reviewer, `docs/decisions/` has what was decided and why.
 
 ## Always, ask first, never
 
-- **Always**: look again right before you delete, close or overwrite something, and keep what you aren't sure about. Change every way there: each key, command, tab and popup that does the same. See a new test fail before you make it pass. Report the numbers, before and after, when speed is the point.
+- **Always**: look again right before you delete, close or overwrite something, and keep what you aren't sure about. Change every way there: each key, command, tab and popup that does the same. See a test for changed behaviour fail before you make it pass. Report the numbers, before and after, when speed is the point.
 - **Ask first**: anything the issue leaves open or that differs from it, a hot path that gets slower, a new setting, and a change in what walle deletes or how it asks.
 - **Never**: private data in anything that leaves this machine, `--force` on a worktree, a test or check weakened to get a change through, a package, the `walle` tmux server in use for a check.
 
@@ -46,7 +46,7 @@ walle is for anyone who runs Claude Code, so a feature must work on setups unlik
   - A new key also goes into `HELP` in `tui.py` (the `?` screen), a new command into `cli.py`'s docstring.
 - A choice that shapes walle gets a short record in `docs/decisions/` (format in its README), added with the change.
 - Plans are GitHub issues, with no roadmap file (`enhancement`, `bug`, and `upstream` for Claude Code problems walle works around); a worktree for issue 12 is `GH-12`, and its last commit closes it (`Closes #12`).
-  - What to pick up next is the milestone: the next release's, named after its version (`0.2`), first, then `Later`. A new issue goes into one of them; `upstream` issues stay without.
+  - What to pick up next is the milestone: the next release's, named after its version (`0.2`), first, in the order its description gives, then `Later`. A new issue goes into one of them; `upstream` issues stay without.
   - An issue picked up from `Later` moves to the next release's milestone first, and one closed as not planned leaves its milestone.
 - Issues, comments and pull requests on walle's GitHub need no OK from the user; the check for private data comes first, every time.
 - `main` only takes pull requests. Open one once the work is checked, and see it through to the merge:
