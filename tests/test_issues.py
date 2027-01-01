@@ -162,6 +162,13 @@ def test_rows_of_a_repo_without_milestones_have_no_milestone_heading():
     assert names(issues.rows(planned((1, None), (2, None)), folds={})) == ["app", "#1", "#2"]
 
 
+def test_rows_name_repos_with_one_name_by_their_folders_and_a_search_finds_them():
+    cache = {"sources": {**planned((1, None), root="/work/app")["sources"], **planned((2, None), root="/home/app")["sources"],
+                         "github:/old/app": {"items": [], "at": None, "error": "offline"}, **planned((3, None), root="/home/web")["sources"]}}
+    assert names(issues.rows(cache)) == ["home/app", "#2", "web", "#3", "old/app", "work/app", "#1"]
+    assert names(issues.rows(cache, "work/app")) == ["work/app", "#1"]
+
+
 def test_rows_start_with_every_milestone_folded_but_the_first_and_no_milestone():
     found = issues.rows(PLANNED, folds={})
     assert names(found) == ["app", "1.2", "#12", "#15", "Later", "No milestone", "#3"]
@@ -195,7 +202,7 @@ def test_progress_counts_what_is_done_once_something_is(done, left, text):
 
 def test_the_issues_command_prints_milestones_with_every_issue(monkeypatch, capsys):
     monkeypatch.setattr(cli, "all_sessions", lambda: [])
-    monkeypatch.setattr(issues, "known_repos", lambda sessions: {})
+    monkeypatch.setattr(issues, "known_repos", lambda sessions: [])
     monkeypatch.setattr(issues, "refresh", lambda roots, cache: PLANNED)
     cli.cmd_issues(False)
     lines = [re.sub(r"\x1b\[\d*m", "", line) for line in capsys.readouterr().out.splitlines()]
@@ -213,7 +220,7 @@ def test_the_issues_command_says_today_for_a_milestone_and_hours_for_a_cycle(mon
              "ends": (1_000_000 + 3 * 3600) * 1000, "milestone": None, "plan": None}
     cache["sources"]["linear"] = {"items": [cycle], "at": 1, "error": None}
     monkeypatch.setattr(cli, "all_sessions", lambda: [])
-    monkeypatch.setattr(issues, "known_repos", lambda sessions: {})
+    monkeypatch.setattr(issues, "known_repos", lambda sessions: [])
     monkeypatch.setattr(issues, "refresh", lambda roots, cached: cache)
     cli.cmd_issues(False)
     out = re.sub(r"\x1b\[\d*m", "", capsys.readouterr().out)
@@ -344,9 +351,20 @@ def test_repos_come_from_sessions_their_subfolders_and_the_folders_claude_ran_in
     monkeypatch.setattr(sessions, "CLAUDE_JSON", tmp_path / ".claude.json")
     sessions.CLAUDE_JSON.write_text(json.dumps({"projects": {f: {} for f in folders}}))
     (repo / "src").mkdir()
-    in_subfolder = {"project": "src", "cwd": str(repo / "src"), "root": None, "worktreePath": None}
-    assert issues.known_repos([in_subfolder]) == {"app": str(repo), "other": str(other)}
-    assert issues.known_repos([{**in_subfolder, "project": "app", "root": str(repo)}]) == {"app": str(repo), "other": str(other)}
+    in_subfolder = {"folder": str(repo / "src"), "cwd": str(repo / "src"), "root": None, "worktreePath": None}
+    assert issues.known_repos([in_subfolder]) == [str(repo), str(other)]
+    assert issues.known_repos([{**in_subfolder, "folder": str(repo), "root": str(repo)}]) == [str(repo), str(other)]
+
+
+def test_repos_with_one_name_are_all_known(monkeypatch, tmp_path):
+    roots = [tmp_path / side / "api" for side in ("work", "home", "old")]
+    for root in roots:
+        git(tmp_path, "init", "-q", str(root))
+    monkeypatch.setattr(issues, "claude_folders", lambda: [str(roots[2])])
+    found = [{"folder": str(root), "cwd": str(root), "root": None, "worktreePath": None} for root in roots[:2]]
+    gone = str(tmp_path / "gone" / "api")
+    found.append({"folder": gone, "cwd": f"{gone}/.worktrees/APP-1", "root": gone, "worktreePath": f"{gone}/.worktrees/APP-1"})
+    assert issues.known_repos(found) == list(map(str, roots))
 
 
 @pytest.mark.parametrize("text", ["[]", '"text"', '{"projects": ["/a"]}', '{"projects": null}', "not json"])
@@ -361,7 +379,7 @@ def test_claude_folders_are_none_when_its_file_looks_unexpected(monkeypatch, tmp
 def test_a_failed_refresh_keeps_the_cached_issues_with_the_error(monkeypatch):
     monkeypatch.setattr(issues, "keychain", lambda service: "key")
     monkeypatch.setattr(issues, "linear_issues", lambda key, names: ([{"key": "APP-1"}], {"APP-2": DONE}))
-    first = issues.refresh({}, {"sources": {}})
+    first = issues.refresh([], {"sources": {}})
     assert first["sources"]["linear"]["items"] == [{"key": "APP-1"}] and issues.load_cache() == first
     assert issues.CACHE.stat().st_mode & 0o077 == 0
 
@@ -369,7 +387,7 @@ def test_a_failed_refresh_keeps_the_cached_issues_with_the_error(monkeypatch):
         raise urllib.error.URLError("no network")
 
     monkeypatch.setattr(issues, "linear_issues", offline)
-    second = issues.refresh({}, first)["sources"]["linear"]
+    second = issues.refresh([], first)["sources"]["linear"]
     assert second["items"] == [{"key": "APP-1"}] and second["at"] == first["sources"]["linear"]["at"]
     assert second["error"] == "offline"
     assert second["done"] == {"APP-2": DONE}
@@ -377,7 +395,7 @@ def test_a_failed_refresh_keeps_the_cached_issues_with_the_error(monkeypatch):
 
 def test_linear_is_left_out_without_a_key(monkeypatch):
     monkeypatch.setattr(issues, "keychain", lambda service: None)
-    assert issues.refresh({}, {"sources": {"linear": {"items": [], "at": 1, "error": None}}}) == {"sources": {}}
+    assert issues.refresh([], {"sources": {"linear": {"items": [], "at": 1, "error": None}}}) == {"sources": {}}
 
 
 def test_rows_put_linear_first_and_search_keys_titles_and_labels(http):
@@ -447,9 +465,9 @@ def test_no_github_issue_is_asked_for_without_a_github_remote_or_a_credential(ht
 
 
 def test_a_linear_team_remembers_its_repo(repo):
-    assert issues.team_roots({"app": str(repo)}) == {}
+    assert issues.team_roots([str(repo)]) == {}
     issues.remember_team("APP", str(repo))
-    assert issues.team_roots({"app": str(repo)}) == {"APP": str(repo)}
+    assert issues.team_roots([str(repo)]) == {"APP": str(repo)}
 
 
 def test_an_issue_has_a_worktree_once_its_folder_exists(repo):
@@ -527,7 +545,7 @@ def test_refresh_asks_each_repo_for_its_own_worktrees_and_linear_for_all(monkeyp
     monkeypatch.setattr(issues, "linear_issues", lambda key, names: asked.update(linear=sorted(names)) or ([], {}))
     monkeypatch.setattr(issues, "github_issues", lambda root, names: asked.update({root: sorted(names)}) or ([], {"GH-1": DONE}))
     roots = {name: str(tmp_path / name) for name in ("app", "web", "bare")}
-    sources = issues.refresh(roots, {"sources": {}})["sources"]
+    sources = issues.refresh(list(roots.values()), {"sources": {}})["sources"]
     assert asked == {"linear": ["APP-2", "GH-1", "GH-7"], roots["app"]: ["APP-2", "GH-1"], roots["web"]: ["GH-7"], roots["bare"]: []}
     assert sources[f"github:{roots['app']}"]["done"] == {"GH-1": DONE}
 

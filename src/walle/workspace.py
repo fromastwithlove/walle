@@ -443,14 +443,14 @@ def popup_ok():
     return bool(m) and (int(m.group(1)), int(m.group(2))) >= (3, 3)
 
 
-def open_popup(root, result, preset=None):
-    """The new-worktree form in a popup over the middle of the workspace; it writes what it did to the file result.
+def open_popup(root, name, result, preset=None):
+    """The new-worktree form for the repo root, called name, in a popup over the middle of the workspace; it writes what it did to the file result.
     Returns the tmux client process, which ends when the popup closes; the list doesn't wait for it."""
     me = my_pane()
     size = tmux("display-message", "-p", "-t", me, "#{window_width} #{window_height}").stdout.split()
     width, height = (int(size[0]), int(size[1])) if len(size) == 2 else (80, 24)
     # The title is expanded and then drawn, where ## stands for #.
-    name = Path(root).name.replace("#", "#{a:35}#{a:35}")
+    name = name.replace("#", "#{a:35}#{a:35}")
     command = shlex.join([walle_bin(), "_worktree", root, "--pane", me, "--result", result]
                          + (["--preset", json.dumps(preset)] if preset else []))
     return subprocess.Popen(

@@ -151,7 +151,7 @@ def test_the_worktree_form_opens_in_a_folder_whatever_its_name(server, monkeypat
     with monkeypatch.context() as m:
         m.setattr(workspace, "tmux", lambda *args: subprocess.CompletedProcess(args, 0, "160 45", ""))
         m.setattr(workspace.subprocess, "Popen", lambda args, **kwargs: argv.extend(args))
-        workspace.open_popup(root, "result")
+        workspace.open_popup(root, folder, "result")
     # A popup needs a terminal, so tmux only expands what it would get.
     expand = lambda flag: server.tmux("display-message", "-p", argv[argv.index(flag) + 1])  # noqa: E731
     assert expand("-d") == root

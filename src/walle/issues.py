@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .common import HOME, iso_ms
+from .common import HOME, iso_ms, short_names
 from .sessions import claude_folders, listed_worktrees, project_roots
 from .worktrees import MINOR_WORDS, repo_root
 
@@ -120,7 +120,7 @@ def linear_issues(key, names=()):
 def team_roots(roots):
     """Linear team key -> the repo its worktrees go in, from `git config walle.linearTeam` in each repo."""
     out = {}
-    for root in sorted(set(roots.values())):
+    for root in sorted(roots):
         r = run(["git", "-C", root, "config", "--get-all", "walle.linearTeam"])
         for team in (r.stdout.split() if r and r.returncode == 0 else []):
             out.setdefault(team.upper(), root)
@@ -132,13 +132,13 @@ def remember_team(team, root):
 
 
 def known_repos(sessions):
-    """project -> main checkout of every repo walle knows: those of the sessions, from a subfolder too, and those of the
-    folders Claude has run in, so a repo stays known after its transcripts are deleted."""
-    repos = project_roots(sessions)
+    """Main checkout of every repo walle knows, unless it's gone: those of the sessions, from a subfolder too, and those
+    of the folders Claude has run in, so a repo stays known after its transcripts are deleted."""
+    repos = [root for root in project_roots(sessions) if os.path.isdir(root)]
     for folder in dict.fromkeys([s["cwd"] for s in sessions if s.get("cwd")] + claude_folders()):
         root = repo_root(folder)
-        if root and root not in repos.values():
-            repos.setdefault(os.path.basename(root), root)
+        if root and root not in repos:
+            repos.append(root)
     return repos
 
 
@@ -298,16 +298,16 @@ def attempt(fetch, before):
 
 
 def refresh(roots, cache):
-    """Fetch every source again; roots is project -> repo folder. Returns the new cache, saved."""
+    """Fetch every source again; roots are the repos' folders. Returns the new cache, saved."""
     old, sources = cache.get("sources", {}), {}
-    listed = listed_worktrees({root: root for root in roots.values()})
+    listed = listed_worktrees(roots)
     names = {root: [name for name, _ in found] for root, found in listed.items()}
     key = keychain(LINEAR_KEY)
     if key:
         got = attempt(lambda: linear_issues(key, {n for found in names.values() for n in found}), old.get("linear"))
         if got:
             sources["linear"] = got
-    for root in sorted(set(roots.values())):
+    for root in sorted(roots):
         got = attempt(lambda: github_issues(root, names.get(root, [])), old.get(f"github:{root}"))
         if got:
             sources[f"github:{root}"] = got
@@ -352,17 +352,18 @@ def rows(cache, query="", folds=None):
     source that failed keeps its heading even when empty, so the error shows. A search shows what's folded too."""
     q, out = query.lower(), []
     order = sorted(cache.get("sources", {}).items(), key=lambda kv: (kv[0] != "linear", kv[0]))
+    repos = short_names(sid[7:] for sid, _ in order if sid != "linear")
     for sid, src in order:
-        groups = {}
+        groups, repo = {}, repos.get(sid[7:])
         for i in src.get("items", []):
-            text = " ".join([i["key"], i["label"], i["title"], i["status"], i["heading"], *i["labels"]]).lower()
+            text = " ".join([i["key"], i["label"], i["title"], i["status"], repo or i["heading"], *i["labels"]]).lower()
             if not q or q in text:
                 groups.setdefault(i["group"], []).append(i)
         if not groups and src.get("error") and not q:
             groups[sid] = []
         for gid, items in groups.items():
-            first = items[0] if items else {"heading": os.path.basename(sid.split(":", 1)[-1]), "note": "Linear" if sid == "linear" else "GitHub"}
-            out.append({"row": "heading", "ref": f"group:{gid}", "title": first["heading"], "note": first["note"],
+            first = items[0] if items else {"heading": sid, "note": "Linear" if sid == "linear" else "GitHub"}
+            out.append({"row": "heading", "ref": f"group:{gid}", "title": repo or first["heading"], "note": first["note"],
                         "ends": first.get("ends"), "error": src.get("error"),
                         "at": src.get("at"), "count": len(items)})
             every = [i for i in src.get("items", []) if i["group"] == gid]

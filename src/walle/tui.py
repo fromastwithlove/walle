@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import statelog
 from .cells import cut, fits, skip, width, wrap
-from .common import HOME, WalleError, age, append, size
+from .common import HOME, WalleError, age, append, short_names, size
 from .sessions import (
     SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
     next_needing, next_on_issues, note_marks, project_roots, session_state, session_to_open, shown_since, tree,
@@ -456,7 +456,7 @@ def tui():
         """Look in the background for branches deleted on origin, one repo after the other; its rows then check git again."""
         if time.time() < view["origins_due"]:
             return
-        view["origins_due"], roots = float("inf"), list(view["roots"].values())
+        view["origins_due"], roots = float("inf"), list(view["roots"])
 
         def work():
             for root in roots:
@@ -467,6 +467,10 @@ def tui():
                     log_error()
             view["origins_due"] = time.time() + ORIGIN_REFRESH
         threading.Thread(target=work, daemon=True).start()
+
+    def repo_name(root):
+        """A repo's name among those walle knows, as the repo picker has it."""
+        return short_names([*(view.get("repos") or view.get("roots", [])), root])[root]
 
     def issue_root(i):
         """The repo an issue's work goes in: picked with p, else where its worktree is, else its repo or team's."""
@@ -574,7 +578,7 @@ def tui():
         sessions = [s for s in view["all"]
                     if (not q or q in " ".join(str(s.get(k) or "") for k in ("title", "project", "cwd", "branch", "firstPrompt")).lower())]
         listed = {p: [(n, f) for n, f in wts if not q or q in n.lower()] for p, wts in view.get("worktrees", {}).items()}
-        return tree(sessions, view.get("roots", {}), listed)
+        return tree(sessions, view.get("roots", []), listed)
 
     def unfold_for(ref, items):
         """Unfold the milestone in items that hides the issue ref; True when one did."""
@@ -670,7 +674,7 @@ def tui():
                 status += [(" ", C["rule"]), (due if due == "overdue" else f"due {due}", C[days_role(days)])]
         root, (folder, _) = issue_root(cur), issue_session(cur)
         # The repo its worktree goes in: green until it exists; ? when ⏎ will ask.
-        where = [("⑂ ", C["tag"] if folder else C["success"]), (os.path.basename(root) if root else "?", C["text"])]
+        where = [("⑂ ", C["tag"] if folder else C["success"]), (repo_name(root) if root else "?", C["text"])]
         return [status, where] + ([[("◷ ", C["muted"]), (ago(cur["updated"]), C["muted"])]] if cur.get("updated") else [])
 
     def draw(real, items):
@@ -749,8 +753,7 @@ def tui():
             cwd = (cur["cwd"] or "").rstrip("/")
             gone = bool(cwd) and not os.path.isdir(cwd)
             if cur["row"] == "session" and cwd and not gone:
-                heading = cur.get("worktreePath") or view.get("roots", {}).get(cur["project"]) or headings.get(cur["project"])
-                if heading and heading.rstrip("/") == cwd:
+                if (cur.get("worktreePath") or cur["folder"]) == cwd:
                     return []
             pieces = cwd.replace(str(HOME), "~").split("/") if cwd else []
             if not pieces:
@@ -758,7 +761,6 @@ def tui():
             return ([(piece + "/", C["muted"], False) for piece in pieces[:-1]] + [(pieces[-1], C["text"], False)]
                     + ([("  gone", C["tag"], False)] if gone else []))
 
-        headings = {x["project"]: x["cwd"] for x in items if x["row"] == "project"}
         details = []
         cur = items[view["sel"]] if items else None
         if view.get("marquee", (None,))[0] != (cur and cur["ref"]):
@@ -819,7 +821,7 @@ def tui():
         twins = {}
         for x in items:
             if x["row"] == "session":
-                twins[(x["project"], x["title"])] = twins.get((x["project"], x["title"]), 0) + 1
+                twins[(x["folder"], x["title"])] = twins.get((x["folder"], x["title"]), 0) + 1
         body_top = 3 if view["query"] and view["typing"] is None else 2
         body_h = max(1, bottom - 2 - body_top - len(details) - len(notes))
         at = view["sel"]
@@ -934,7 +936,7 @@ def tui():
             title = s["title"] + this
             # Labels for look-alike rows, longest first; the title always comes first.
             labels = []
-            if twins.get((s["project"], s["title"]), 0) > 1:
+            if twins.get((s["folder"], s["title"]), 0) > 1:
                 short = f"#{s['id'][:4]}"
                 labels = [f"  {short}"] if s["messageCount"] else [f"  (empty) {short}", f"  {short}"]
             elif s["messageCount"] == 0:
@@ -1062,10 +1064,10 @@ def tui():
                 return
             fd, path = tempfile.mkstemp(prefix="walle-worktree-", suffix=".json")
             os.close(fd)
-            view["popup"] = (open_popup(root, path, preset), path)
+            view["popup"] = (open_popup(root, repo_name(root), path, preset), path)
             return
         from .popup import worktree_form
-        made = worktree_form(stdscr, root, palette, preset)
+        made = worktree_form(stdscr, root, repo_name(root), palette, preset)
         if not made:
             return
         if not tmux_mode:
@@ -1145,9 +1147,9 @@ def tui():
 
     def pick_repo(issue, here=False, for_team=False):
         """The repo picker: for a Linear team's first issue, remembered for the team; on p, for this issue only."""
-        seen = list(dict.fromkeys(s["project"] for s in view["all"]))
-        repos = view.get("repos") or view.get("roots", {})
-        choices = sorted(repos.items(), key=lambda pr: seen.index(pr[0]) if pr[0] in seen else len(seen))
+        seen = list(dict.fromkeys(s["folder"] for s in view["all"]))
+        repos = short_names(view.get("repos") or view.get("roots", []))
+        choices = sorted(((name, root) for root, name in repos.items()), key=lambda c: seen.index(c[1]) if c[1] in seen else len(seen))
         if not choices:
             view["msg"] = "walle knows no repo yet; start a session in one first."
             return
@@ -1178,7 +1180,7 @@ def tui():
         """!: open the next session marked ! after the selected row on the right, and select it, or its issue."""
         issues_tab = view["tab"] == "issues"
         with lock:
-            rows = tree(view["all"], view.get("roots", {}), view.get("worktrees", {}))
+            rows = tree(view["all"], view.get("roots", []), view.get("worktrees", {}))
             marks = {s["ref"]: mark_of(state_for(s), True) for s in view["all"] if s["isLive"] and not s["isCurrent"]}
             if issues_tab:
                 # On the first visit the first row is selected, but selref isn't set yet.

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from walle import sessions
+from walle.common import short_names
 from walle.sessions import mark_of, next_needing, next_on_issues, note_marks, session_to_open, shown_since
 
 
@@ -107,6 +108,112 @@ def gone():
     p = subprocess.Popen(["true"])
     p.wait()
     return p.pid
+
+
+# ---------- projects with the same folder name ----------
+
+@pytest.mark.parametrize("folders, expected", [
+    (["/work/api", "/work/web"], ["api", "web"]),
+    (["/work/api", "/home/api", "/home/web"], ["work/api", "home/api", "web"]),
+    (["/a/x/api", "/b/x/api", "/c/y/api"], ["a/x/api", "b/x/api", "y/api"]),
+    (["/api", "/work/api"], ["/api", "work/api"]),
+    (["/", "api", "/work/api"], ["/", "api", "work/api"]),
+])
+def test_a_project_has_as_many_parent_folders_in_its_name_as_it_needs(folders, expected):
+    assert short_names(folders) == dict(zip(folders, expected))
+
+
+@pytest.fixture
+def apis(home, tmp_path):
+    """Two repos called api with a session in each: the folders of work/api and home/api."""
+    roots = [tmp_path / side / "api" for side in ("work", "home")]
+    for sid, root in zip((A, B), roots):
+        (root / ".git").mkdir(parents=True)
+        home.transcript(sid, str(root))
+    return [str(root) for root in roots]
+
+
+def listed(project=None):
+    """The list's rows, as (row, title, its project's folder)."""
+    found = sessions.all_sessions(project)
+    roots = sessions.project_roots(found)
+    return [(r["row"], r["title"], r["folder"]) for r in sessions.tree(found, roots, sessions.listed_worktrees(roots))]
+
+
+def test_two_repos_with_one_name_have_a_heading_each(apis):
+    work, other = apis
+    assert listed() == [("project", "home/api", other), ("session", "Fix login crash", other),
+                        ("project", "work/api", work), ("session", "Fix login crash", work)]
+
+
+def test_two_repos_with_one_name_keep_their_own_worktrees(home, apis):
+    for root, name in zip(apis, ("APP-1", "APP-2")):
+        Path(root, ".worktrees", name).mkdir(parents=True)
+    home.transcript(A[:-1] + "2", f"{apis[0]}/.worktrees/APP-1")
+    rows = [(row, title) for row, title, _ in listed()]
+    assert rows == [("project", "home/api"), ("session", "Fix login crash"), ("worktree", "APP-2"),
+                    ("project", "work/api"), ("session", "Fix login crash"), ("worktree", "APP-1"), ("session", "Fix login crash")]
+    found = sessions.all_sessions()
+    roots = sessions.project_roots(found)
+    assert {(r["title"], r["root"]) for r in sessions.tree(found, roots, sessions.listed_worktrees(roots)) if r["row"] != "session"} == {
+        ("home/api", apis[1]), ("APP-2", apis[1]), ("work/api", apis[0]), ("APP-1", apis[0])}
+
+
+def test_project_finds_both_repos_by_name_and_one_by_its_longer_name(apis):
+    assert [title for row, title, _ in listed("api") if row == "project"] == ["home/api", "work/api"]
+    assert [title for row, title, _ in listed("work/api") if row == "project"] == ["work/api"]
+
+
+def test_a_repo_whose_name_is_its_own_shows_only_that(home, apis):
+    home.transcript(A[:-1] + "2", "/work/web")
+    assert ("project", "web", "/work/web") in listed()
+
+
+def linked(main, folder, gitdir=None):
+    """A linked worktree of the repo main, as git leaves it."""
+    folder.mkdir(parents=True)
+    (folder / ".git").write_text(f"gitdir: {gitdir or main}/.git/worktrees/{folder.name}\n")
+    return folder
+
+
+def test_a_folder_inside_a_repo_of_its_name_stays_in_that_project(home, tmp_path):
+    repo = tmp_path / "my-app"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "src" / "my-app" / "my-app").mkdir(parents=True)
+    for n, folder in enumerate((repo, repo / "src" / "my-app", repo / "src" / "my-app" / "my-app", repo / "src")):
+        home.transcript(f"{A[:-1]}{n}", str(folder))
+    assert [(title, folder) for row, title, folder in listed() if row == "project"] == [("my-app", str(repo)), ("src", str(repo / "src"))]
+
+
+def test_a_repo_inside_another_of_its_name_is_a_project_of_its_own(home, tmp_path):
+    for n, folder in enumerate((tmp_path / "my-app", tmp_path / "my-app" / "my-app")):
+        (folder / ".git").mkdir(parents=True)
+        home.transcript(f"{A[:-1]}{n}", str(folder))
+    assert {folder for row, _, folder in listed() if row == "project"} == {str(tmp_path / "my-app"), str(tmp_path / "my-app" / "my-app")}
+
+
+@pytest.mark.parametrize("gitdir", [None, "../../../work/api"])
+def test_linked_worktrees_elsewhere_with_their_repos_name_are_in_its_project(home, apis, tmp_path, gitdir):
+    for n, branch in enumerate(("one", "two")):
+        home.transcript(f"{A[:-1]}{n + 2}", str(linked(apis[0], tmp_path / "trees" / branch / "api", gitdir)))
+    projects = [(title, folder) for row, title, folder in listed() if row == "project"]
+    assert projects == [("home/api", apis[1]), ("work/api", apis[0])]
+    assert len([1 for row, _, folder in listed() if row == "session" and folder == apis[0]]) == 3
+
+
+@pytest.mark.parametrize("inside", ["", "/.worktrees/APP-1", "/.claude/worktrees/try"])
+def test_a_session_without_a_folder_yet_is_in_the_repo_claude_keeps_it_under(home, apis, inside):
+    path = home.claude / "projects" / sessions.folder_name(apis[0] + inside) / f"{A[:-1]}2.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"type": "user", "message": {"content": "No folder yet"}}))
+    assert ("session", "No folder yet", apis[0]) in listed()
+    assert [title for row, title, _ in listed() if row == "project"] == ["home/api", "work/api"]
+
+
+def test_a_session_without_a_folder_in_an_unknown_repo_has_the_end_of_claudes_name_for_it(home):
+    path = home.transcript(A, "/work/other")
+    path.write_text(json.dumps({"type": "user", "message": {"content": "No folder yet"}}))
+    assert listed() == [("project", "other", "other"), ("session", "No folder yet", "other")]
 
 
 # ---------- transcripts and folders that can't be read ----------
