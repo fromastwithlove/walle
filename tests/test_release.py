@@ -21,10 +21,11 @@ def project(tmp_path):
     return root
 
 
-def run(root, *args, notes=""):
+def run(root, *args, notes="", bench=""):
     return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=root, capture_output=True, text=True,
                        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(root.parent),
                             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "RELEASE_NOTES": notes,
+                            "RELEASE_BENCH": bench,
                             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
 
@@ -167,6 +168,23 @@ def test_notes_for_an_existing_tag_cover_only_its_own_commits(project):
     assert "Something after" not in out.read_text()
 
 
+def test_the_notes_have_the_benchmarks_table_after_the_commits(project):
+    release(project, "patch")
+    commit(project, "a.txt")
+    release(project, "patch")
+    out = project.parent / "again.md"
+    run(project, "notes", "v0.1.1", str(out), bench="| | 0.1.0 | 0.1.1 |\n")
+    assert out.read_text() == "- add a.txt\n\n### Speed\n\n| | 0.1.0 | 0.1.1 |\n"
+
+
+def test_before_is_the_release_before_a_version_tagged_or_not(project):
+    assert run(project, "before", "0.1.0").stdout == "\n"
+    for version in ("0.9.0", "0.10.0"):
+        git(project, "tag", f"v{version}")
+    assert run(project, "before", "0.10.0").stdout.strip() == "v0.9.0"
+    assert run(project, "before", "0.10.1").stdout.strip() == "v0.10.0"
+
+
 def jobs():
     """release.yml's jobs by name, as text: walle has no packages, so no YAML parser."""
     text = (SCRIPT.parent / "workflows" / "release.yml").read_text().split("\njobs:\n")[1]
@@ -176,11 +194,21 @@ def jobs():
 
 def test_only_the_version_job_gets_the_key_that_may_push_to_main():
     found = jobs()
-    assert set(found) == {"bump", "tests", "release"}
+    assert set(found) == {"bump", "tests", "bench", "release"}
     assert "ssh-key: ${{ secrets.RELEASE_KEY }}" in found["bump"]
     # The environment only allows main, so a workflow on another branch can't read the key.
     assert re.search(r"^    environment:\n      name: release\n", found["bump"], re.M)
-    for name in ("tests", "release"):
+    for name in ("tests", "bench", "release"):
         assert "RELEASE_KEY" not in found[name]
         assert "environment:" not in found[name]
         assert "secrets: inherit" not in found[name]
+
+
+def test_a_benchmark_that_fails_or_hangs_doesnt_stop_a_release():
+    found = jobs()
+    assert "    continue-on-error: true\n" in found["bench"]
+    assert re.search(r"^    timeout-minutes: \d+\n", found["bench"], re.M)
+    assert re.search(r"^        timeout-minutes: \d+\n", found["bench"], re.M)
+    # Beside the tests, not after them.
+    assert "    needs: bump\n" in found["bench"]
+    assert "if: ${{ !cancelled() && needs.bump.result == 'success' && needs.tests.result == 'success' }}" in found["release"]

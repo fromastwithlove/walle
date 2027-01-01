@@ -10,9 +10,11 @@
       only the notes, for a tag a failed run left without its GitHub release
   python3 .github/release.py last
       the last vX.Y.Z tag, if there is one
+  python3 .github/release.py before VERSION
+      the last one before VERSION, if there is one
 
-The notes: $RELEASE_NOTES, then the commit subjects since the release before. bump prints the version, tag and notes
-the tag."""
+The notes: $RELEASE_NOTES, the commit subjects since the release before, then $RELEASE_BENCH, the table of scripts/bench.
+bump prints the version, tag and notes the tag."""
 
 import os
 import re
@@ -57,6 +59,8 @@ def notes(last, tag, head="HEAD"):
     if last:
         subjects = git("log", "--format=%s", f"{last}..{head}").splitlines()
         lines.append("\n".join(f"- {s.removeprefix('[AI] ')}" for s in subjects if not s.startswith("Release ")))
+        bench = os.environ.get("RELEASE_BENCH", "").strip()
+        lines.append(bench and f"### Speed\n\n{bench}")
         repo = os.environ.get("GITHUB_REPOSITORY")
         if repo:
             lines.append(f"All changes: https://github.com/{repo}/compare/{last}...{tag}")
@@ -66,17 +70,19 @@ def notes(last, tag, head="HEAD"):
 
 
 def notes_only(tag, notes_file):
-    tags = releases()
-    if tag not in tags:
+    if tag not in releases():
         sys.exit(f"{tag} isn't a release tag")
-    before = tags[tags.index(tag) - 1] if tags.index(tag) else None
-    Path(notes_file).write_text(notes(before, tag, head=tag))
+    Path(notes_file).write_text(notes(before(tag[1:]), tag, head=tag))
     print(tag)
 
 
 def number(version):
     m = RELEASE.match(f"v{version}")
     return tuple(int(n) for n in m.groups()) if m else None
+
+
+def before(version):
+    return next((t for t in reversed(releases()) if number(t[1:]) < number(version)), None)
 
 
 def bump(part):
@@ -123,6 +129,8 @@ def main():
         return notes_only(*args[1:])
     if args == ["last"]:
         return print((releases() or [""])[-1])
+    if args[:1] == ["before"] and len(args) == 2 and number(args[1]):
+        return print(before(args[1]) or "")
     sys.exit(__doc__)
 
 

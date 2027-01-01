@@ -66,8 +66,42 @@ jobs:
       runner: macos-latest
       ref: ${{ needs.bump.outputs.sha }}
 
+  # Beside the tests, as macOS runners can take minutes to start. Its table goes into the notes; without one, or when it
+  # takes too long, the release goes on: see docs/decisions/0023.
+  bench:
+    needs: bump
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      table: ${{ steps.bench.outputs.table }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+          fetch-depth: 0
+      - name: Compare with the release before
+        id: bench
+        timeout-minutes: 15
+        env:
+          VERSION: ${{ needs.bump.outputs.version }}
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        # The tag is only for this clone, to name the new version in the table.
+        run: |
+          before=$(python3 .github/release.py before "$VERSION")
+          [ -n "$before" ] || exit 0
+          git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null || git tag "v$VERSION"
+          command -v tmux > /dev/null || brew install --quiet tmux
+          python3 scripts/bench "$before" "v$VERSION" > "$RUNNER_TEMP/table.md"
+          cat "$RUNNER_TEMP/table.md" >> "$GITHUB_STEP_SUMMARY"
+          { echo "table<<END_OF_TABLE"; cat "$RUNNER_TEMP/table.md"; echo "END_OF_TABLE"; } >> "$GITHUB_OUTPUT"
+
   release:
-    needs: [bump, tests]
+    needs: [bump, tests, bench]
+    # Without this a benchmark that failed would skip it.
+    if: ${{ !cancelled() && needs.bump.result == 'success' && needs.tests.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -81,6 +115,7 @@ jobs:
       - name: Tag the tested commit
         env:
           RELEASE_NOTES: ${{ inputs.notes }}
+          RELEASE_BENCH: ${{ needs.bench.outputs.table }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898213+github-actions[bot]@users.noreply.github.com"
