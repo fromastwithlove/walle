@@ -5,6 +5,7 @@ import subprocess
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -165,7 +166,7 @@ def press(monkeypatch, tmp_path):
         folder = tmp_path / ".worktrees" / key if key else tmp_path
         folder.mkdir(parents=True, exist_ok=True)
         return {"id": title, "ref": f"claude:{title}", "title": title, "firstPrompt": title, "cwd": str(folder), "branch": None,
-                "project": "my-app", "worktree": key, "root": str(tmp_path), "worktreePath": str(folder) if key else None,
+                "project": "my-app", "folder": str(tmp_path), "worktree": key, "root": str(tmp_path), "worktreePath": str(folder) if key else None,
                 "startedAt": 0, "lastActivity": 0, "sizeBytes": 0, "messageCount": 1, "costUSD": None, "isLive": True,
                 "isCurrent": False, "status": "waiting", "waitingFor": "permission prompt", "turn": None, "paths": []}
 
@@ -176,8 +177,8 @@ def press(monkeypatch, tmp_path):
     cache = {"sources": {"github:my-app": {"items": issues, "at": 0, "error": None},
                          f"github:{tmp_path}": {"items": [], "at": 0, "error": None, "done": {"GH-2": DONE}}}}
     for name, value in {"in_tmux": lambda: False, "all_sessions": lambda: sessions, "agents_error": lambda: None,
-                        "project_roots": lambda s: {"my-app": str(tmp_path)}, "listed_worktrees": lambda r: {},
-                        "load_cache": lambda: cache, "refresh_issues": lambda r, c: cache, "known_repos": lambda s: {},
+                        "project_roots": lambda s: [str(tmp_path)], "listed_worktrees": lambda r: {},
+                        "load_cache": lambda: cache, "refresh_issues": lambda r, c: cache, "known_repos": lambda s: [],
                         "team_roots": lambda r: {}, "git_state": lambda cwd: None, "prune_deleted": lambda root: False, "detect": lambda: "dark"}.items():
         monkeypatch.setattr(tui, name, value)
     monkeypatch.setattr(curses, "curs_set", lambda n: None)
@@ -212,7 +213,7 @@ def test_the_list_says_it_is_looking_for_sessions_until_they_are_in(press):
 
 def test_the_list_says_there_are_no_sessions_once_it_knows(press, monkeypatch):
     monkeypatch.setattr(tui, "all_sessions", lambda: [])
-    monkeypatch.setattr(tui, "project_roots", lambda s: {})
+    monkeypatch.setattr(tui, "project_roots", lambda s: [])
     press("")
     assert "Looking for sessions…" in press.first and "No sessions." not in press.first
     assert "No sessions." in press.shots[0] and "Looking for" not in press.shots[0]
@@ -234,7 +235,7 @@ def test_the_list_checks_each_repo_for_deleted_branches_without_waiting_for_it(p
         if len(checked) == 2:
             done.set()
         raise OSError("one repo's trouble isn't the next one's")
-    monkeypatch.setattr(tui, "project_roots", lambda s: {"my-app": str(tmp_path), "other": str(tmp_path / "other")})
+    monkeypatch.setattr(tui, "project_roots", lambda s: [str(tmp_path), str(tmp_path / "other")])
     monkeypatch.setattr(tui, "prune_deleted", check)
     press("r")
     assert "Bug one" in press.shots[1] and not checked
@@ -529,6 +530,50 @@ def test_delete_keeps_a_session_that_may_still_run(press, monkeypatch):
     press("j  \x7fy", without=("Dog",))
     assert "Move “Dog” to the Trash (1 running or may run, skipped)? y/n" in press.shots[4]
     assert trashed == ["Dog"]
+
+
+# ---------- two repos with one name ----------
+
+@pytest.fixture
+def apis(press, monkeypatch, tmp_path):
+    """The list with the repos home/api and work/api, a session in each; returns their folders in that order."""
+    roots, (ant, *_) = [str(tmp_path / side / "api") for side in ("home", "work")], tui.all_sessions()
+    for root in roots:
+        Path(root).mkdir(parents=True)
+    found = [{**ant, "id": root, "ref": f"claude:{root}", "title": "Same title", "cwd": root, "folder": root, "root": None,
+              "project": "/".join(root.split("/")[-2:])} for root in roots]
+    for name, value in {"all_sessions": lambda: found, "project_roots": lambda s: roots, "known_repos": lambda s: roots}.items():
+        monkeypatch.setattr(tui, name, value)
+    return roots
+
+
+@pytest.mark.parametrize("down, n", [("", 0), ("jj", 1)])
+def test_t_and_n_on_a_heading_work_in_its_repo(apis, press, monkeypatch, down, n):
+    forms = []
+    monkeypatch.setattr("walle.popup.worktree_form", lambda stdscr, root, name, *a: forms.append((root, name)))
+    press(down + "t")
+    assert forms == [(apis[n], ("home/api", "work/api")[n])]
+    monkeypatch.setattr(curses, "wrapper", lambda f: f(Screen(down + "n")))
+    what, row = tui.tui()
+    assert (what, row["cwd"]) == ("new", apis[n])
+
+
+def test_a_search_keeps_the_headings_and_rows_of_two_repos_arent_twins(apis, press):
+    press("/work/api\n")
+    assert "home/api" in press.shots[0] and "work/api" in press.shots[0]
+    assert "#" not in press.shots[0]
+    assert " ❯ work/api" in press.shots[-1] and "home/api" not in press.shots[-1]
+
+
+def test_the_repo_picker_tells_two_repos_with_one_name_apart(apis, press, monkeypatch):
+    forms = []
+    monkeypatch.setattr("walle.popup.worktree_form", lambda stdscr, root, name, *a: forms.append((root, name)))
+    press("\tjpj\n")
+    rows = press.shots[3].splitlines()
+    at = next(i for i, row in enumerate(rows) if "in which repo?" in row)
+    assert [row.strip(" ❯") for row in rows[at + 1:at + 3]] == ["home/api", "work/api"]
+    assert forms == [(apis[1], "work/api")]
+    assert "⑂ work/api" in press.shots[-1]
 
 
 # ---------- a reload that fails ----------

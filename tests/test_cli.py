@@ -29,7 +29,7 @@ def test_the_list_opens_what_you_pick(monkeypatch):
 ])
 def test_prune_shows_only_what_it_would_trash(monkeypatch, capsys, live, said):
     monkeypatch.setattr(cli, "all_sessions", lambda project: [
-        {"ref": f"claude:{title}", "title": title, "project": "my-app", "cwd": "/work/my-app", "startedAt": 0, "lastActivity": 0,
+        {"ref": f"claude:{title}", "title": title, "project": "my-app", "folder": "/work/my-app", "cwd": "/work/my-app", "startedAt": 0, "lastActivity": 0,
          "sizeBytes": 0, "messageCount": 0, "status": None, "isLive": runs, "isCurrent": False}
         for title, runs in (("Ant", False), ("Bee", live))])
     monkeypatch.setattr("sys.argv", ["walle", "prune", "--empty"])

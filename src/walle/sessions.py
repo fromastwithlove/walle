@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .common import (
-    CLAUDE, CURRENT, HOME, age, clean_prompt, dir_size, iso_ms, sh_quote, size, text_of, where_of
+    CLAUDE, CURRENT, HOME, age, clean_prompt, dir_size, iso_ms, sh_quote, short_names, size, text_of, where_of
 )
 
 
@@ -306,11 +306,7 @@ def claude_sessions():
         fresh[str(path)] = {"key": key, "info": info}
         side = path.with_suffix("")
         extra = [p for p in (side, CLAUDE / "file-history" / sid, CLAUDE / "session-env" / sid) if os.path.isdir(p)]
-        project, worktree, root, wt_path = where_of(info["cwd"])
-        if not info["cwd"]:
-            # No folder in the transcript yet: Claude's folder name for the project still ends with it.
-            slug = path.parent.name
-            project = slug.rsplit("-Projects-", 1)[-1] if "-Projects-" in slug else slug.strip("-").rsplit("-", 1)[-1]
+        folder, worktree, root, wt_path = where_of(info["cwd"])
         status, pid, kind, waiting_for = live.get(sid, (None, None, None, None))
         is_live = status not in (None, *FINISHED)
         if failed and not is_live and may_run(path, st.st_mtime * 1000, records, jobs):
@@ -318,7 +314,7 @@ def claude_sessions():
         sessions.append({
             "id": sid, "ref": f"claude:{sid}",
             "title": info.get("custom") or info["name"] or info["aiTitle"] or info["firstPrompt"] or "(no prompt)",
-            "firstPrompt": info["firstPrompt"], "cwd": info["cwd"], "project": project,
+            "firstPrompt": info["firstPrompt"], "cwd": info["cwd"], "folder": folder,
             "worktree": worktree, "root": root, "worktreePath": wt_path, "branch": info["branch"],
             "startedAt": iso_ms(info["startedAt"]) or int(getattr(st, "st_birthtime", st.st_mtime) * 1000),
             "lastActivity": int(st.st_mtime * 1000), "sizeBytes": st.st_size + sum(map(dir_size, extra)),
@@ -327,12 +323,55 @@ def claude_sessions():
             "contextShare": context_share(context, sid, info["model"], info["context"]), "status": status, "pid": pid, "kind": kind, "isLive": is_live,
             "waitingFor": waiting_for, "turn": info.get("turn"), "isCurrent": sid == CURRENT, "paths": [str(path)] + [str(p) for p in extra],
         })
+    name_projects(sessions)
     try:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(json.dumps({"version": CACHE_VERSION, "entries": fresh}))
     except OSError:
         pass
     return sessions
+
+
+def projects_of(folders):
+    """folder -> its project's folder: another one only inside a project of the same name, like my-app/src/my-app, and
+    for a linked worktree, kept elsewhere, of a repo of the same name."""
+    same, out = {}, {folder: folder for folder in folders}
+    for folder in sorted(out, key=len):
+        same.setdefault(os.path.basename(folder), []).append(folder)
+    for name, group in same.items():
+        for folder in group if len(group) > 1 else ():
+            git = os.path.join(folder, ".git")
+            if not os.path.exists(git):
+                outer = next((o for o in reversed(group) if folder.startswith(o + "/")), folder)
+                out[folder] = out[outer]
+                continue
+            try:
+                with open(git) as f:
+                    main = re.match(r"gitdir: (.+)/\.git/worktrees/[^/]+$", f.read().strip())
+            except (OSError, ValueError):  # a main checkout's is a folder
+                continue
+            main = main and os.path.normpath(os.path.join(folder, main.group(1)))
+            if main and os.path.basename(main) == name:
+                out[folder] = main
+    return out
+
+
+def name_projects(sessions):
+    """Give each session its project's name, and one without a folder in its transcript yet its project."""
+    homes = projects_of(s["folder"] for s in sessions if s["folder"])
+    for s in sessions:
+        s["folder"] = homes.get(s["folder"])
+    unknown = [s for s in sessions if not s["folder"]]
+    if unknown:
+        known = {folder_name(s["folder"]): s["folder"] for s in sessions if s["folder"]}
+        for s in unknown:
+            # Claude's folder name for the project: it's that of a known one, or still ends with its name.
+            slug = re.split("--(?:claude-)?worktrees-", os.path.basename(os.path.dirname(s["paths"][0])))[0]
+            s["folder"] = known.get(slug) or (
+                slug.rsplit("-Projects-", 1)[-1] if "-Projects-" in slug else slug.strip("-").rsplit("-", 1)[-1])
+    names = short_names(s["folder"] for s in sessions)
+    for s in sessions:
+        s["project"] = names[s["folder"]]
 
 
 def answered(s, asked):
@@ -523,16 +562,12 @@ def move_to_trash(todo):
 
 
 def project_roots(sessions):
-    """project -> folder of its main checkout, where one is known from the sessions."""
-    roots = {}
-    for s in sessions:
-        if s.get("root"):
-            roots.setdefault(s["project"], s["root"])
-    for s in sessions:
-        cwd = s.get("cwd")
-        if not s.get("worktreePath") and cwd and s["project"] not in roots and os.path.isdir(os.path.join(cwd, ".git")):
-            roots[s["project"]] = cwd
-    return roots
+    """The projects' folders that are a repo's main checkout, as far as the sessions tell."""
+    roots = dict.fromkeys(s["root"] for s in sessions if s.get("root"))
+    for folder in dict.fromkeys(s["folder"] for s in sessions if s.get("cwd")):
+        if folder not in roots and os.path.isdir(os.path.join(folder, ".git")):
+            roots[folder] = None
+    return list(roots)
 
 
 def claude_folders():
@@ -546,12 +581,12 @@ def claude_folders():
 
 
 def listed_worktrees(roots):
-    """project -> [(name, folder)] of every <root>/.worktrees/<name>, sessions or not."""
+    """root -> [(name, folder)] of every <root>/.worktrees/<name>, sessions or not."""
     out = {}
-    for project, root in roots.items():
+    for root in roots:
         d = Path(root) / ".worktrees"
         try:
-            out[project] = [(p.name, str(p)) for p in sorted(d.iterdir()) if p.is_dir()]
+            out[root] = [(p.name, str(p)) for p in sorted(d.iterdir()) if p.is_dir()]
         except OSError:
             pass
     return out
@@ -561,28 +596,27 @@ def tree(sessions, roots, worktrees):
     """Rows of the list: a project, its main-checkout sessions, then each worktree followed by its sessions."""
     projects = {}
     for s in sessions:
-        p = projects.setdefault(s["project"] or "?", {"main": [], "wts": {}})
+        p = projects.setdefault(s["folder"], {"name": s["project"], "main": [], "wts": {}})
         if s.get("worktreePath"):
             p["wts"].setdefault(s["worktreePath"], {"name": s["worktree"], "root": s.get("root"), "sessions": []})["sessions"].append(s)
         else:
             p["main"].append(s)
-    for project, listed in worktrees.items():
-        if project in projects:
+    for root, listed in worktrees.items():
+        if root in projects:
             for name, path in listed:
-                projects[project]["wts"].setdefault(path, {"name": name, "root": roots.get(project), "sessions": []})
+                projects[root]["wts"].setdefault(path, {"name": name, "root": root, "sessions": []})
     order = lambda x: (x["title"].lower(), -x["startedAt"])
     rows = []
-    for project in sorted(projects, key=str.lower):
-        p = projects[project]
-        root = roots.get(project)
+    for folder, p in sorted(projects.items(), key=lambda kv: kv[1]["name"].lower()):
+        project, root = p["name"], folder if folder in roots else None
         total = len(p["main"]) + sum(len(w["sessions"]) for w in p["wts"].values())
-        rows.append({"row": "project", "ref": f"project:{project}", "project": project, "title": project, "root": root,
+        rows.append({"row": "project", "ref": f"project:{folder}", "project": project, "folder": folder, "title": project, "root": root,
                      "cwd": root or next((s["cwd"] for s in p["main"] if s["cwd"]), None), "count": total})
         for s in sorted(p["main"], key=order):
             s["row"], s["depth"] = "session", 0
             rows.append(s)
         for path, w in sorted(p["wts"].items(), key=lambda kv: kv[1]["name"].lower()):
-            rows.append({"row": "worktree", "ref": f"worktree:{path}", "project": project, "title": w["name"],
+            rows.append({"row": "worktree", "ref": f"worktree:{path}", "project": project, "folder": folder, "title": w["name"],
                          "worktree": w["name"], "cwd": path, "root": w["root"] or root, "count": len(w["sessions"])})
             for s in sorted(w["sessions"], key=order):
                 s["row"], s["depth"] = "session", 1

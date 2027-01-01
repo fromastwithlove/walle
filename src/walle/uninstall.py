@@ -162,7 +162,7 @@ def running_panes():
 def plan(repos=None, clone=CLONE):
     had_cache = CACHE.exists()
     if repos is None:
-        repos = known_repos(all_sessions()).values()
+        repos = known_repos(all_sessions())
         # Reading the sessions writes walle's index; one written just now isn't a leftover.
         if not had_cache:
             shutil.rmtree(CACHE, ignore_errors=True)

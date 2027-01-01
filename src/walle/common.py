@@ -16,15 +16,30 @@ WORKTREE_PATTERNS = [
 
 
 def where_of(cwd):
-    """(project, worktree name, repo root, worktree folder) for a session's cwd; the last three can be None."""
+    """(project folder, worktree name, repo root, worktree folder) for a session's cwd; the last three can be None."""
     if not cwd:
-        return "?", None, None, None
+        return None, None, None, None
     for pattern in WORKTREE_PATTERNS:
         m = pattern.search(cwd)
         if m:
             root = m.group("root")
-            return os.path.basename(root), m.group("wt"), root, cwd[:m.end()]
-    return os.path.basename(cwd.rstrip("/")) or cwd, None, None, None
+            return root, m.group("wt"), root, cwd[:m.end()]
+    return cwd.rstrip("/") or cwd, None, None, None
+
+
+def short_names(folders):
+    """folder -> its name, with as many parent folders before it as tell it from the others called the same."""
+    same, out = {}, {}
+    for folder in dict.fromkeys(folders):
+        same.setdefault(os.path.basename(folder), []).append(folder.split("/"))
+    for paths in same.values():
+        for path in paths:
+            n = 1
+            while n < len(path) and any(other is not path and other[-n:] == path[-n:] for other in paths):
+                n += 1
+            folder = "/".join(path)
+            out[folder] = "/".join(path[-n:]) or folder
+    return out
 
 
 def dir_size(path):

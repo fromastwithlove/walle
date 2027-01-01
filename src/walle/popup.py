@@ -98,10 +98,10 @@ class Field:
 class Form:
     """Threads read git, the issues and GitHub; what they find goes through `arrived`, so only the key loop changes the form."""
 
-    def __init__(self, scr, root, palette, framed, preset=None):
-        """preset fills the form for an issue: {"name", "type", "prompt"}."""
+    def __init__(self, scr, root, palette, framed, preset=None, repo=None):
+        """repo is the name in the frame's title; preset fills the form for an issue: {"name", "type", "prompt"}."""
         self.scr, self.root, self.C, self.framed = SafeScreen(scr), root, palette, framed
-        self.arrived = queue.SimpleQueue()
+        self.arrived, self.repo = queue.SimpleQueue(), repo
         self.types, self.refs, self.fetch, self.issues = [], None, "running", {}
         self.name = Field(ticket_upper)
         self.branch = Field(lambda t: clean_branch(t, self.spec and self.spec["ticket"]))
@@ -412,7 +412,7 @@ class Form:
                 scr.addnstr(y, left, "│", 1, C["brand"])
                 scr.addnstr(y, left + w - 1, "│", 1, C["brand"])
             scr.addnstr(top + h - 1, left, "╰" + "─" * (w - 2) + "╯", w, C["brand"])
-            title = f" New worktree in {Path(self.root).name} "
+            title = f" New worktree in {self.repo} "
             scr.addnstr(top, left + 2, title, w - 4, C["title"])
             y0, x0, h, w = top + 1, left + 2, h - 2, w - 4
         else:
@@ -533,9 +533,9 @@ class Form:
             curses.curs_set(0)
 
 
-def worktree_form(stdscr, root, palette, preset=None):
-    """The form over the list's own screen; returns {"cwd", "label", "prompt", "notes"} or None."""
-    return Form(stdscr, root, palette, framed=True, preset=preset).run()
+def worktree_form(stdscr, root, name, palette, preset=None):
+    """The form for the repo root, called name, over the list's own screen; returns {"cwd", "label", "prompt", "notes"} or None."""
+    return Form(stdscr, root, palette, framed=True, preset=preset, repo=name).run()
 
 
 def popup_main(root, pane, result, preset=None):
