@@ -39,7 +39,8 @@ walle runs all day beside Claude and heavy builds, so it has to be fast, light a
   - with made-up data at a heavy user's size (hundreds of sessions, dozens of panes, a big repo) under a temporary HOME
 - Turn down the slower option unless it's clearly simpler and the difference can't be noticed at that frequency. A hot path that gets slower needs a reason, and the user's OK.
 - Report the numbers, before and after, with how they were measured. If nothing needed measuring, say why in a line; never call something faster without numbers.
-- Benchmark scripts stay out of the repo. No timing limits in tests, as they fail on a busy machine: test the cause instead, such as how many processes a scan starts or that the cache is used.
+- `python3 scripts/bench` times this clone against `main` for opening walle, a key, `walle list`, the status line, and CPU and memory while idle (3 minutes; `--runs 10` for a quick look at the times); a release runs it for its notes. Don't build or test meanwhile. What it doesn't time needs a script of its own, which stays out of the repo, unless everyone would notice it in a release: then add it there.
+- No timing limits in tests, as they fail on a busy machine: test the cause instead, such as how many processes a scan starts or that the cache is used.
 
 ## Colours
 

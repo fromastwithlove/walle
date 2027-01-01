@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Time two versions of walle in turns on the same made-up data, and print a Markdown table.
+
+  python3 scripts/bench [OLD [NEW]] [--runs N]
+
+OLD and NEW are commits, branches or tags; by default main and this clone as it is, uncommitted changes too. 20 runs take
+about 3 minutes; 10 give a quick look, without a verdict on what's measured while idle. It needs tmux, and runs in a
+temporary folder with its own HOME and tmux servers: your sessions, settings and the walle in use stay out of it.
+`claude` is a stand-in, so what Claude Code itself costs isn't in the numbers.
+
+A gap between two medians smaller than the middle half of either version's runs is "no clear difference". A cell stays
+empty when that version can't do what's timed, with the reason on stderr."""
+
+import argparse
+import ctypes
+import fcntl
+import json
+import os
+import platform
+import pty
+import re
+import shutil
+import signal
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSIONS, PROJECTS, RUNNING, TURNS = 300, 10, 5, 20
+PRESSES = 5  # of a key in a run, whose median counts
+LOW_ON_SCREEN = "Task 020"
+ENOUGH = 10  # runs, before a gap can be told from chance
+TIMEOUT = 30  # s for anything walle does
+SETTLE = 1.5  # s after opening for the first looks at git and the transcripts
+IDLE = 10  # s: with SETTLE before it, exactly one of the list's reloads every 10 s falls in
+# What's timed, by Version's method: its row, how its numbers are shown, and the words for a smaller and a bigger one.
+TIMED = {
+    "open": ("Opening walle, until the list is drawn", "{:.0f} ms", 1000, "faster", "slower"),
+    "key": ("A key, until the list moves", "{:.1f} ms", 1000, "faster", "slower"),
+    "list": ("`walle list`", "{:.1f} ms", 1000, "faster", "slower"),
+    "statusline": ("Claude's status line", "{:.1f} ms", 1000, "faster", "slower"),
+    "cpu": ("CPU while idle", "{:.1f}%", 100, "less", "more"),
+    "memory": ("Memory while idle", "{:.1f} MB", 1e-6, "less", "more"),
+}
+
+
+class Failed(Exception):
+    """This version can't do what's timed."""
+
+
+# ---------- what processes use ----------
+
+class Rusage(ctypes.Structure):
+    """macOS's rusage_info_v1. Unlike ps it has the CPU time of a process's ended children, which do most of the work."""
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in (
+        "user", "system", "idle_wakeups", "interrupt_wakeups", "pageins", "wired", "resident", "footprint", "started",
+        "exited", "child_user", "child_system", "child_idle_wakeups", "child_interrupt_wakeups", "child_pageins", "child_elapsed")]
+
+
+class Timebase(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
+def process_usage(pid):
+    """(CPU seconds, its ended children's too, and bytes of memory) of a process; zeros once it's gone."""
+    if sys.platform == "darwin":
+        libc, info, base = ctypes.CDLL(None), Rusage(), Timebase()
+        if libc.proc_pid_rusage(pid, 1, ctypes.byref(info)):
+            return 0, 0
+        libc.mach_timebase_info(ctypes.byref(base))
+        ticks = info.user + info.system + info.child_user + info.child_system
+        return ticks * base.numer / base.denom / 1e9, info.footprint
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+    except OSError:
+        return 0, 0
+    return sum(map(int, stat[11:15])) / os.sysconf("SC_CLK_TCK"), int(stat[21]) * os.sysconf("SC_PAGE_SIZE")
+
+
+def usage(pids):
+    """process_usage() of these processes and everything below them."""
+    children, todo, cpu, memory = {}, list(pids), 0, 0
+    for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    while todo:
+        pid = todo.pop()
+        todo += children.get(pid, [])
+        used = process_usage(pid)
+        cpu, memory = cpu + used[0], memory + used[1]
+    return cpu, memory
+
+
+# ---------- a version on its own data ----------
+
+class Terminal:
+    """walle in a terminal of its own, which answers that its background is black."""
+
+    def __init__(self, walle, env, cwd):
+        self.seen, self.at, self.news = b"", 0, threading.Condition()
+        self.fd, tty = pty.openpty()
+        fcntl.ioctl(tty, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 160, 0, 0))
+        self.process = subprocess.Popen([walle], env=env, cwd=cwd, stdin=tty, stdout=tty, stderr=tty, start_new_session=True)
+        os.close(tty)
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:  # Linux, once walle is gone
+                data = b""
+            at = time.perf_counter()
+            if b"\033]11;?" in data:
+                os.write(self.fd, b"\033]11;rgb:0000/0000/0000\033\\")
+            with self.news:
+                self.seen, self.at = self.seen + data, at
+                self.news.notify()
+            if not data:
+                return
+
+    def press(self, key):
+        """When it was pressed; wait() then only looks at what comes after."""
+        with self.news:
+            self.seen = b""
+        at = time.perf_counter()
+        os.write(self.fd, key)
+        return at
+
+    def wait(self, text):
+        """When text arrived."""
+        with self.news:
+            if not self.news.wait_for(lambda: text.encode() in self.seen, TIMEOUT):
+                raise Failed(f"no {text!r} on screen after {TIMEOUT} s")
+            return self.at
+
+    def close(self):
+        self.process.kill()
+        self.process.wait()
+        self.reader.join(TIMEOUT)
+        os.close(self.fd)
+
+
+class Version:
+    def __init__(self, ref, folder):
+        # v0.4.0 as the release is called, and a full hash cut short.
+        self.name = re.sub(r"^v(?=\d)|(?<=^[0-9a-f]{7})[0-9a-f]{33}$", "", ref) if ref else "this clone"
+        self.folder, self.code, self.home = folder, folder / "walle", folder / "home"
+        self.terminal, self.runs, self.failed = None, {what: [] for what in TIMED}, {}
+        self.copy_code(ref)
+        # Nothing of yours gets in: no WALLE_* setting, and with the stand-ins no session or key from the keychain.
+        self.env = {"HOME": str(self.home), "PATH": f"{folder / 'bin'}:{os.environ['PATH']}", "TMUX_TMPDIR": str(folder),
+                    "SHELL": "/bin/sh", "TERM": "xterm-256color", "GIT_CONFIG_NOSYSTEM": "1",
+                    "LANG": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
+        self.make_data()
+
+    def copy_code(self, ref):
+        self.code.mkdir(parents=True)
+        if ref:
+            archive = subprocess.run(["git", "-C", str(ROOT), "archive", ref, "walle", "src"], capture_output=True)
+            if archive.returncode:
+                sys.exit(f"bench: {ref}: {archive.stderr.decode().strip()}")
+            subprocess.run(["tar", "-x", "-C", str(self.code)], input=archive.stdout, check=True)
+        else:
+            shutil.copy2(ROOT / "walle", self.code)
+            shutil.copytree(ROOT / "src", self.code / "src", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def make_data(self):
+        now, agents = time.time(), []
+        for n in range(1, SESSIONS + 1):
+            repo = self.home / "Projects" / f"app-{(n - 1) * PROJECTS // SESSIONS + 1:02}"
+            project = self.home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(repo))
+            if not repo.exists():
+                subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], env=self.env, check=True)
+                project.mkdir(parents=True)
+            sid, title, at = f"{n:08}-0000-4000-8000-000000000000", f"Task {n:03}", now - n * 3600
+            said = {"cwd": str(repo), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))}
+            lines = []
+            for turn in range(TURNS):
+                reply = {"id": f"msg_{n}_{turn}", "model": "claude-opus-5-5", "stop_reason": "end_turn",
+                         "content": [{"type": "text", "text": "Done. " * 50}], "usage": {"input_tokens": 42000}}
+                lines += [{"type": "user", **said, "message": {"content": title}}, {"type": "assistant", **said, "message": reply}]
+            transcript = project / f"{sid}.jsonl"
+            transcript.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            os.utime(transcript, (at, at))
+            if n <= RUNNING:
+                agents.append({"name": title, "sessionId": sid, "pid": os.getpid(), "kind": "interactive", "status": "idle"})
+        (self.folder / "agents.json").write_text(json.dumps(agents))
+        own = {"statusLine": {"type": "command", "command": "echo mine"}}
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(own))
+        (self.folder / "bin").mkdir()
+        for name, script in (("claude", f"[ \"$1\" != agents ] || exec cat '{self.folder}/agents.json'"), ("security", "exit 1")):
+            command = self.folder / "bin" / name
+            command.write_text(f"#!/bin/sh\n{script}\n")
+            command.chmod(0o755)
+
+    def tmux(self, *args):
+        r = subprocess.run(["tmux", "-L", "walle", *args], env=self.env, capture_output=True, text=True)
+        if r.returncode:
+            raise Failed(f"tmux: {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    def run(self, *args, text="", **env):
+        """(how long it took, what it printed) of a walle command."""
+        start = time.perf_counter()
+        try:
+            r = subprocess.run([str(self.code / "walle"), *args], input=text, env={**self.env, **env}, cwd=self.home,
+                               capture_output=True, text=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Failed(f"no end after {TIMEOUT} s")
+        took = time.perf_counter() - start
+        if r.returncode:
+            raise Failed((r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1])
+        return took, r.stdout
+
+    def close(self):
+        try:
+            self.tmux("kill-server")
+        except Failed:  # it didn't start, or ended with walle
+            pass
+        if self.terminal:
+            self.terminal.close()
+            self.terminal = None
+
+    def record(self, what, sample):
+        """Keep what sample() returns, unless it's None; once it fails, what's timed is given up for this version."""
+        if what in self.failed:
+            return
+        try:
+            value = sample()
+        except (Failed, OSError) as e:
+            self.failed[what], self.runs[what] = str(e), []
+            return
+        if value is not None:
+            self.runs[what].append(value)
+
+    # What's timed, in seconds; n is the run.
+
+    def open(self, n):
+        start = time.perf_counter()
+        self.terminal = Terminal(str(self.code / "walle"), self.env, self.home)
+        took = self.terminal.wait(LOW_ON_SCREEN) - start
+        self.pids = self.terminal.process.pid, int(self.tmux("display-message", "-p", "#{pid}"))
+        return took
+
+    def key(self, n):
+        took = []
+        for _ in range(PRESSES):
+            pressed = self.terminal.press(b"j")
+            took.append(self.terminal.wait("❯") - pressed)
+            time.sleep(0.05)
+        return statistics.median(took)
+
+    def list(self, n):
+        took, out = self.run("list")
+        listed = len(re.findall(r"\bTask \d{3}\b", out))
+        if listed != SESSIONS:
+            raise Failed(f"listed {listed} of {SESSIONS} sessions")
+        return took
+
+    def statusline(self, n):
+        # New numbers each time, so that it has something to report.
+        said = {"session_id": f"{1:08}-0000-4000-8000-000000000000", "model": {"id": "claude-opus-5-5"},
+                "context_window": {"total_input_tokens": 50000 + n, "used_percentage": 25},
+                "rate_limits": {"five_hour": {"used_percentage": n + 1, "resets_at": int(time.time()) + 9000}}}
+        pane = self.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()[0]
+        took, out = self.run("_statusline", text=json.dumps(said), TMUX_PANE=pane,
+                             TMUX=f"{self.folder}/tmux-{os.getuid()}/walle,{self.pids[1]},0")
+        if out.strip() != "mine":
+            raise Failed("it didn't print your own status line")
+        return took
+
+
+# ---------- timing and the table ----------
+
+def one_run(versions, n, idle):
+    """Everything once for each version. Each opens on its own, then both stay open for the rest."""
+    for v in versions:
+        v.record("open", lambda: v.open(n))
+        time.sleep(SETTLE)
+    opened = [v for v in versions if "open" not in v.failed]
+    if idle:
+        before = [(time.perf_counter(), usage(v.pids)) for v in opened]
+        time.sleep(IDLE)
+        for v, (start, (cpu, _)) in zip(opened, before):
+            used, memory = usage(v.pids)
+            share = (used - cpu) / (time.perf_counter() - start)
+            v.record("cpu", lambda: share)
+            v.record("memory", lambda: memory)
+    for what in ("key", "statusline"):
+        for v in opened:
+            v.record(what, lambda: getattr(v, what)(n))
+    for v in versions:
+        v.record("list", lambda: v.list(n))
+    for v in versions:
+        v.close()
+
+
+def middle_half(runs):
+    """The first and the third quartile."""
+    return statistics.quantiles(runs, n=4, method="inclusive")[::2] if len(runs) > 1 else runs * 2
+
+
+def difference(old, new, smaller, bigger):
+    if not old or not new:
+        return ""
+    if min(len(old), len(new)) < ENOUGH:
+        return "too few runs"
+    before, after = statistics.median(old), statistics.median(new)
+    spread = max(high - low for low, high in (middle_half(old), middle_half(new)))
+    percent = round(abs(after - before) / before * 100) if before else 0
+    if not percent or abs(after - before) <= spread:
+        return "no clear difference"
+    return f"{percent}% {smaller if after < before else bigger}"
+
+
+def cell(runs, shown, scale):
+    if not runs:
+        return ""
+    low, high = (re.sub(r"[^\d.]", "", shown.format(x * scale)) for x in middle_half(runs))
+    return f"{shown.format(statistics.median(runs) * scale)} ({low}–{high})"
+
+
+def system(env):
+    if sys.platform == "darwin":
+        chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
+        name = f"macOS {platform.mac_ver()[0]} ({chip}, {os.cpu_count()} cores)"
+    else:
+        name = f"{platform.system()} {platform.release()} ({platform.machine()}, {os.cpu_count()} cores)"
+    tools = [subprocess.run(argv, env=env, capture_output=True, text=True).stdout.strip() for argv in (["python3", "-V"], ["tmux", "-V"])]
+    return ", ".join([name, *tools])
+
+
+def report(old, new, runs, idles):
+    # Actions shows such a line on the run's page.
+    warning = "::warning::" if os.environ.get("GITHUB_ACTIONS") else "bench: "
+    print(f"| | {old.name} | {new.name} | Difference |\n| --- | ---: | ---: | --- |")
+    for what, (row, shown, scale, smaller, bigger) in TIMED.items():
+        gap = difference(old.runs[what], new.runs[what], smaller, bigger)
+        print(f"| {row} | {cell(old.runs[what], shown, scale)} | {cell(new.runs[what], shown, scale)} | {gap} |")
+        if gap.endswith(bigger):
+            print(f"{warning}{row}: {gap} than {old.name}", file=sys.stderr)
+        for v in (old, new):
+            if what in v.failed:
+                print(f"{warning}{row}, {v.name}: {v.failed[what]}", file=sys.stderr)
+    print(f"\nMedians of {runs} runs each, in turns ({idles} of {IDLE} s while idle), with the middle half of them in brackets; a "
+          f"gap smaller than that is no clear difference. With {SESSIONS} made-up sessions and a stand-in for Claude Code, "
+          f"on {system(new.env)}.")
+
+
+def main(args=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("old", nargs="?", default="main")
+    ap.add_argument("new", nargs="?")
+    ap.add_argument("--runs", type=int, default=20)
+    a = ap.parse_args(args)
+    if not shutil.which("tmux"):
+        sys.exit("bench: needs tmux")
+    if a.runs < 1:
+        sys.exit("bench: --runs takes 1 or more")
+    for ended in (signal.SIGTERM, signal.SIGHUP):  # so that the servers and the folder still go
+        signal.signal(ended, lambda number, _: sys.exit(128 + number))
+    folder, versions = Path(tempfile.mkdtemp(prefix="walle-bench.")), []
+    try:
+        for ref, name in ((a.old, "a"), (a.new, "b")):
+            versions.append(Version(ref, folder / name))
+        one_run(versions, 0, idle=False)
+        for v in versions:  # the first run only fills the caches
+            v.runs = {what: [] for what in TIMED}
+        idle = [n % 4 in (1, 2) for n in range(1, a.runs + 1)]  # half the runs, with either version first in turn
+        for n, idles in enumerate(idle, 1):
+            one_run(versions if n % 2 else versions[::-1], n, idles)
+        report(*versions, a.runs, sum(idle))
+    finally:
+        for v in versions:
+            v.close()
+        shutil.rmtree(folder)
+    if not any(all(v.runs[what] for v in versions) for what in TIMED):
+        sys.exit("bench: nothing to compare")
+
+
+if __name__ == "__main__":
+    main()
