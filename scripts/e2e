@@ -3,13 +3,17 @@
 #
 #   sh scripts/e2e start [DIR]          walle with a temporary HOME and TMUX_TMPDIR, started in DIR (default:
 #                                       a new git repo in that folder); replaces the run before
+#   sh scripts/e2e start --seed         the same in a new repo, with made-up sessions in each state and two worktrees
 #   sh scripts/e2e wait [-t SECS] TEXT  until TEXT is on screen (10 s); else print the screen and fail
 #   sh scripts/e2e keys KEY...          tmux send-keys to walle: keys j Enter
 #   sh scripts/e2e screen               what's on screen
 #   sh scripts/e2e tmux ARGS...         a tmux command on that walle server: tmux show -gv @c_text
 #   sh scripts/e2e stop                 kill both servers and remove the folder
 #
-# `claude` is a stand-in that does nothing and lists no sessions: Claude Code isn't logged in with a temporary HOME.
+# `claude` is a stand-in: Claude Code isn't logged in with a temporary HOME. It only lists the sessions in agents.json in
+# that folder whose process runs. Change a status there (busy, idle, or waiting with a waitingFor of "permission prompt"
+# or "input needed"), then `keys r` shows it. Any other `claude` ends at once, so opening a session shows nothing.
+# Deleting a session moves its made-up transcript to your own Trash: /usr/bin/trash doesn't go by HOME.
 # Copies go to the file clipboard in that folder, not to your clipboard.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,7 +23,7 @@ unset TMUX TMUX_PANE
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 
 # Our own tmux calls name the socket by full path: with -L, a missing TMUX_TMPDIR would fall back to the real one.
-outer() { tmux -S "$dir/e2e" "$@"; }
+outer() { tmux -S "$dir/e2e" -f "$dir/outer.conf" "$@"; }
 inner() { tmux -S "$dir/tmux-$uid/walle" "$@"; }
 
 use() {
@@ -59,7 +63,45 @@ wait_for() {
     exit 1
 }
 
+# A made-up session: TITLE FOLDER [STATUS [WAITING_FOR]], ended without a status. The transcript ends with a finished
+# turn, so that the state comes from agents.json alone.
+session() {
+    made=$((made + 1))
+    id=0000000$made-0000-4000-8000-000000000000
+    project=$dir/home/.claude/projects/$(printf %s "$2" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    mkdir -p "$project"
+    cat > "$project/$id.jsonl" <<END
+{"type": "user", "cwd": "$2", "timestamp": "$now", "message": {"content": "$1"}}
+{"type": "assistant", "cwd": "$2", "timestamp": "$now", "message": {"model": "claude-opus-5-5", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}], "usage": {"input_tokens": 42000}}}
+END
+    [ -n "${3-}" ] || return 0
+    # On the outer server, so that it ends with it: a pid kept for `stop` could be another program's by then.
+    pid=$(outer new-session -d -s "claude-$made" -P -F '#{pane_pid}' 'exec sleep 86400') || exit 1
+    rows="${rows:+$rows,
+}{\"name\": \"$1\", \"sessionId\": \"$id\", \"pid\": $pid, \"kind\": \"interactive\", \"status\": \"$3\"${4:+, \"waitingFor\": \"$4\"}}"
+}
+
+seed() {
+    repo=$(cd "$folder" && pwd -P)
+    mkdir -p "$repo/.git/info"
+    echo "/.worktrees/" >> "$repo/.git/info/exclude"
+    for name in APP-123 APP-124; do
+        git -C "$repo" worktree add -q -b "feature/$name" "$repo/.worktrees/$name" || exit 1
+    done
+    made=0 rows=
+    session "Fix login crash" "$repo" busy
+    session "Update the README" "$repo" waiting "permission prompt"
+    session "Add dark mode" "$repo" idle
+    session "Write the changelog" "$repo"
+    session "Plan the offline mode" "$repo/.worktrees/APP-123" waiting "input needed"
+    printf '[\n%s\n]\n' "$rows" > "$dir/agents.json"
+}
+
 start() {
+    if [ $# -gt 1 ]; then echo "e2e: start takes --seed or a folder, not both" >&2; exit 1; fi
+    seeded=
+    if [ "${1-}" = --seed ]; then seeded=1; shift; fi
     stop || exit 1
     if [ -n "${1-}" ] && [ ! -d "$1" ]; then echo "e2e: no folder $1" >&2; exit 1; fi
     tmp=${TMPDIR:-/tmp}
@@ -69,7 +111,22 @@ start() {
     trap 'exit 1' HUP INT TERM
     mkdir "$dir/home" "$dir/bin"
     : > "$dir/home/.zshrc"
-    printf '#!/bin/sh\n[ "${1-}" != agents ] || echo "[]"\n' > "$dir/bin/claude"
+    echo "[]" > "$dir/agents.json"
+    cat > "$dir/bin/claude" <<'END'
+#!/usr/bin/env python3
+import json, os, sys
+
+def runs(row):
+    try:
+        os.kill(row["pid"], 0)
+    except OSError:
+        return False
+    return True
+
+if sys.argv[1:2] == ["agents"]:
+    with open(os.path.join(os.path.dirname(__file__), "..", "agents.json")) as f:
+        print(json.dumps([row for row in json.load(f) if "pid" not in row or runs(row)]))
+END
     chmod 755 "$dir/bin/claude"
     mkdir -p "$dir/home/.config/walle"
     printf 'set -s copy-command "cat > %s/clipboard"\nset -gF @walle_clipboard "#{copy-command}"\n' "'$dir'" \
@@ -83,7 +140,8 @@ start() {
     fi
     # Without a status bar the pane is the whole 160×45; a walle that exits keeps its last screen to look at.
     printf 'set -g status off\nset -g remain-on-exit on\n' > "$dir/outer.conf"
-    outer -f "$dir/outer.conf" new-session -d -s e2e -x 160 -y 45 -c "$folder" "exec '$root/walle'" || exit 1
+    [ -z "$seeded" ] || seed
+    outer new-session -d -s e2e -x 160 -y 45 -c "$folder" "exec '$root/walle'" || exit 1
     tries=200
     until inner has-session -t =walle 2>/dev/null; do
         tries=$((tries - 1))
@@ -101,5 +159,5 @@ case ${1-} in
     screen) use; screen ;;
     tmux) shift; use; inner "$@" ;;
     stop) stop ;;
-    *) sed -n '3,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+    *) sed -n '3,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
