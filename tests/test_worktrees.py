@@ -365,6 +365,29 @@ def test_clean_keeps_a_branch_gone_upstream_without_its_commits_on_a_remote(repo
     assert git(repo, "branch", "--list", "feature/ABC-9") != ""
 
 
+def test_clean_keeps_a_branch_with_a_commit_made_since_the_question(repo):
+    wt, _, _ = create_worktree(str(repo), "ABC-8")
+    plan = cleanup_plan(wt, [])
+    assert plan["delete_branch"]
+    commit(repo / ".worktrees" / "ABC-8", "work.txt")
+    assert do_cleanup(plan) == "Removed ABC-8, branch feature/ABC-8 kept (it changed since the check)."
+    assert git(repo, "branch", "--list", "feature/ABC-8") != ""
+
+
+@pytest.mark.parametrize("fetch", [worktrees.git, worktrees.quiet_git])
+def test_clean_says_when_origin_could_not_be_fetched(repo, tmp_path, fetch):
+    wt = pushed_worktree(repo, "ABC-9")
+    git(repo, "config", "core.sshCommand", script(tmp_path / "ssh", "raise SystemExit(255)"))
+    git(repo, "remote", "set-url", "origin", "ssh://host.invalid/app.git")
+    assert cleanup_plan(wt, [], fetch)["summary"].endswith("branch kept (not merged as of the last fetch; couldn't fetch origin)?")
+
+
+def test_clean_does_not_miss_an_origin_a_repo_does_not_have(repo):
+    wt = pushed_worktree(repo, "ABC-9")
+    git(repo, "remote", "rename", "origin", "github")
+    assert cleanup_plan(wt, [])["summary"].endswith("branch kept (not merged)?")
+
+
 def test_clean_deletes_a_branch_gone_upstream_with_its_commits_on_another_remote_branch(repo):
     wt = pushed_worktree(repo, "ABC-10")
     git(repo, "push", "-q", "origin", "feature/ABC-10:feature/stack")

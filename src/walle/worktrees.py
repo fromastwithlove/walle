@@ -191,11 +191,11 @@ def has_origin(root):
     return "origin" in git(root, "remote", timeout=10).stdout.split()
 
 
-def fetch_origin(root):
-    """True when origin was fetched, False when that failed, None without an origin."""
+def fetch_origin(root, run=git):
+    """True when origin was fetched (through run: git or quiet_git), False when that failed, None without an origin."""
     if not has_origin(root):
         return None
-    return git(root, "fetch", "-q", "--prune", "origin", timeout=60).returncode == 0
+    return run(root, "fetch", "-q", "--prune", "origin", timeout=60).returncode == 0
 
 
 def prune_deleted(root):
@@ -443,17 +443,8 @@ def du(paths):
     return total
 
 
-def cleanup_plan(folder, sessions):
-    """What removing the worktree at folder takes, or WalleError saying why it can't go."""
-    if not folder or not os.path.isdir(folder):
-        raise WalleError(f"No worktree at {folder}.")
-    r = git(folder, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel")
-    if r.returncode:
-        raise WalleError(f"{folder} isn't in a git repo.")
-    git_dir, common, wt = r.stdout.splitlines()[:3]
-    if git_dir == common:
-        raise WalleError("That's the main checkout, not a worktree.")
-    root = str(Path(common).parent)
+def ended_sessions(wt, sessions):
+    """The sessions in the worktree at wt, or WalleError when one runs there or may."""
     name = Path(wt).name
     mine = [s for s in sessions if inside(s.get("cwd"), wt)]
     running = [s for s in mine if s["isLive"] or s["isCurrent"]]
@@ -465,6 +456,22 @@ def cleanup_plan(folder, sessions):
     unread = unread_in(wt, sessions)
     if unread:
         raise WalleError(f"A session may still run in {name}, as walle can't read {unread}.")
+    return mine
+
+
+def cleanup_plan(folder, sessions, run=git):
+    """What removing the worktree at folder takes, or WalleError saying why it can't go. It fetches through run."""
+    if not folder or not os.path.isdir(folder):
+        raise WalleError(f"No worktree at {folder}.")
+    r = git(folder, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel")
+    if r.returncode:
+        raise WalleError(f"{folder} isn't in a git repo.")
+    git_dir, common, wt = r.stdout.splitlines()[:3]
+    if git_dir == common:
+        raise WalleError("That's the main checkout, not a worktree.")
+    root = str(Path(common).parent)
+    name = Path(wt).name
+    mine = ended_sessions(wt, sessions)
     g = git_state(wt, timeout=60)
     if g is None:
         raise WalleError(f"Couldn't read git status in {name}.")
@@ -472,9 +479,10 @@ def cleanup_plan(folder, sessions):
     if dirty:
         raise WalleError(f"{name} has uncommitted changes ({', '.join(dirty)}); commit or stash them first.")
     branch = None if g["branch"].startswith("detached") else g["branch"]
-    if branch and g["upstream"]:
-        git(root, "fetch", "-q", "--prune", "origin", timeout=60)
+    stale = bool(branch and g["upstream"]) and fetch_origin(root, run) is False
     delete, why = branch_fate(root, branch) if branch else (False, None)
+    if stale:
+        why += " as of the last fetch; couldn't fetch origin"
     caches = xcode_derived_data_in(wt)
     container = xcode_container(wt)
     for own in ([xcode_folder(container)] if container else []) + [walle_derived_data(root, name)]:
@@ -487,7 +495,7 @@ def cleanup_plan(folder, sessions):
         parts.append(f"{len(mine)} session(s) to the Trash")
     if branch:
         parts.append(f"branch {'deleted' if delete else 'kept'} ({why})")
-    return {"root": root, "wt": wt, "name": name, "branch": branch, "delete_branch": delete,
+    return {"root": root, "wt": wt, "name": name, "branch": branch, "delete_branch": delete, "oid": g["oid"],
             "caches": caches, "sessions": mine, "summary": f"Remove {name}: " + ", ".join(parts) + "?"}
 
 
@@ -513,7 +521,9 @@ def do_cleanup(plan):
         if errors:
             done.append(errors[0])
     if plan["branch"]:
-        if plan["delete_branch"]:
+        if plan["delete_branch"] and not git(plan["root"], "rev-parse", f"refs/heads/{plan['branch']}").stdout.startswith(plan["oid"]):
+            done.append(f"branch {plan['branch']} kept (it changed since the check)")
+        elif plan["delete_branch"]:
             r = git(plan["root"], "branch", "-D", plan["branch"])
             done.append(f"branch {plan['branch']} deleted" if r.returncode == 0 else f"branch {plan['branch']} kept ({r.stderr.strip()[:80]})")
         else:

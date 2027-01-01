@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,10 @@ from .issues import (
     remember_team, rows as issue_rows, team_roots, until, worktree_name, worktree_of
 )
 from .theme import DATA, Questions, chosen, detect, next_key, theme_of
-from .worktrees import branch_types, cleanup_plan, do_cleanup, git_state, merged, prune_deleted, repo_root, ticket_prompt
+from .worktrees import (
+    branch_types, cleanup_plan, do_cleanup, ended_sessions, git_state, inside, merged, prune_deleted, quiet_git, repo_root,
+    ticket_prompt
+)
 from .workspace import (
     ask_past_tmux, close_session, find_pane, in_tmux, open_popup, pane_scan, popup_ok, prefix_label, sync_window_names,
     tmux, tmux_open, tmux_panes
@@ -63,7 +67,7 @@ HELP = [
         ("t", "new worktree in that repo, with Claude in it: a ticket or name and ⏎; tab for its branch and base"),
         ("s", "shell in that folder: cd anywhere, then run claude"),
         ("x", "close a running session"),
-        ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions"),
+        ("⌫", "delete (to the Trash); on a worktree, remove it with its DerivedData and sessions; esc gives up on the check"),
         ("space", "mark; ⌫ deletes all marked"),
         ("e", "mark empty sessions"),
         ("/", "search as you type; ⏎ keeps it, esc clears it"),
@@ -345,6 +349,7 @@ def tui():
     view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
             "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "issue_roots": {}, "fetching": False,
             "issues_due": 0, "origins_due": 0, "folds": {},
+            "removal": None, "asked": False,  # the worktree on its way out, and whether its question is on screen
             "jumped": (None, None)}  # on the Issues tab: the row ! left selected, and where its round is
     palette = {}
     tmux_mode = in_tmux()
@@ -593,7 +598,7 @@ def tui():
         """Git state of cwd from the cache, refreshed in the background after every seconds (untracked files can take a
         second)."""
         state, at = git_cache.get(cwd, (None, 0))
-        if cwd and cwd not in git_busy and time.time() - at > every:
+        if cwd and cwd not in git_busy and time.time() - at > every and not being_removed(cwd):
             git_busy.add(cwd)
 
             def work():
@@ -607,18 +612,85 @@ def tui():
             threading.Thread(target=work, daemon=True).start()
         return state, cwd in git_busy and cwd not in git_cache
 
-    def wait_key(stdscr):
-        """Read one key with no timeout, for questions."""
-        # Keys pressed while the list was busy, like a second ⌫ during a slow check, mustn't answer the question.
+    def confirm(stdscr, items, question):
+        """Ask question and wait for its key, with a removal's own question out of sight; True on y."""
+        view["msg"], view["asked"] = question, False
+        draw(stdscr, items)
+        # Keys pressed while the list was busy mustn't answer the question.
         curses.flushinp()
         answers = []
         while True:
             try:
-                return next_key(stdscr, -1, answers)
+                return next_key(stdscr, -1, answers) in ("y", "Y")
             except curses.error:
                 if not answers:
                     raise
                 answers.clear()
+
+    def start_removal(job, stage, work):
+        """Check a worktree or remove it in the background; what work returns, or why it can't, waits in job["out"]."""
+        def run():
+            try:
+                out = work(), None
+            except WalleError as e:
+                out = None, str(e)
+            except Exception:
+                out = None, f"Something went wrong; details in {log_error()}"
+            with lock:
+                job["out"] = out
+                view["gen"] += 1
+        job.update(stage=stage, out=None, thread=threading.Thread(target=run, daemon=True))
+        view["removal"] = job
+        job["thread"].start()
+
+    def check_removal():
+        """Pick up what a removal's background step left: the question, or how it ended. Not while you type a search,
+        pick a repo or read the help, where the next key would clear it or count as the answer."""
+        job = view["removal"]
+        free = view["typing"] is None and not view["help"] and not view.get("picking")
+        if job and job["out"] and free:
+            (found, error), job["out"] = job["out"], None
+            if job["stage"] == "check" and not error:
+                job.update(stage="ask", plan=found)
+            else:
+                view["removal"], view["msg"] = None, error or found
+                view["keep_until"] = time.time() + 2
+                if job["stage"] == "remove":
+                    signal.signal(signal.SIGINT, job["sigint"])
+                    reload()
+        return bool(job) and job["stage"] == "ask" and free
+
+    def answer_removal(ch):
+        """y, n or esc on the removal's question."""
+        job, plan = view["removal"], view["removal"]["plan"]
+        if ch not in ("y", "Y"):
+            view["removal"], view["msg"] = None, "Kept it."
+            return
+
+        def work():
+            # Since the check a session may have started there, or gone to the Trash. The list knows the ones in its
+            # panes, but can be old.
+            ended_sessions(plan["wt"], view["all"])
+            asked = {s["ref"] for s in plan["sessions"]}
+            plan["sessions"] = [s for s in ended_sessions(plan["wt"], all_sessions()) if s["ref"] in asked]
+            return do_cleanup(plan)
+        # Ctrl-C would stop its git half-way, as that's in the terminal's process group; ignored, git ignores it too.
+        job["sigint"] = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        start_removal(job, "remove", work)
+
+    def being_removed(cwd):
+        job = view["removal"]
+        return bool(job) and job["stage"] == "remove" and inside(cwd, job["cwd"])
+
+    def may_open(cwd):
+        """Whether something can open in cwd: not in a worktree being removed; in one only checked, the check is given up."""
+        job = view["removal"]
+        if being_removed(cwd):
+            view["msg"] = f"{job['name']} is being removed."
+            return False
+        if job and inside(cwd, job["cwd"]):
+            view["removal"] = None
+        return True
 
     def follow(answers):
         """Take on the theme of the terminal's answers; True when it changed."""
@@ -816,7 +888,14 @@ def tui():
                 details += flow([(text, C[role], kind) for text, role, kind in done_line(cur["title"], done, g, live)], room, 2)
         if view["msg"] != view.get("msg_shown"):
             view["msg_shown"], view["msg_at"] = view["msg"], time.time()
-        notes = wrap(view["msg"], max(1, w - 2), 4)
+        job, line = view["removal"], ""
+        if job and job["stage"] == "ask":
+            line = f"{job['plan']['summary']} y/n" if view["asked"] else ""
+        elif job:
+            line = f"{SPINNER[int(time.time() * 4) % len(SPINNER)]} {'Checking' if job['stage'] == 'check' else 'Removing'} {job['name']}…"
+            if job["stage"] == "check" and view["typing"] is None and not picking:
+                line += " esc gives up"
+        notes = wrap(line, max(1, w - 2), 6) + wrap(view["msg"], max(1, w - 2), 4)
         # Body: a project row, its sessions, then each worktree row with its sessions indented
         twins = {}
         for x in items:
@@ -986,7 +1065,7 @@ def tui():
             curses.curs_set(0)
         stdscr.refresh()
         # Redraw soon while a git check runs or a session works, so the result and the spinner show without a key press.
-        wait = 250 if git_busy or view["fetching"] or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
+        wait = 250 if git_busy or view["fetching"] or (job and job["stage"] != "ask") or (tmux_mode and view["spinning"]) else (1000 if tmux_mode else -1)
         if view["wake"] < float("inf"):
             soon = max(30, int(view["wake"] * 1000) + 1)
             wait = soon if wait < 0 else min(wait, soon)
@@ -1052,12 +1131,18 @@ def tui():
         if text:
             done = json.loads(text)
             view["msg"] = done["msg"]
+            may_open(done["selref"].split(":", 1)[1])
             select_after(reload(soon=True), done["selref"])
         elif proc.returncode:
             view["msg"] = "The worktree popup couldn't open: " + proc.stderr.read().strip()[:150]
 
     def open_form(stdscr, root, preset=None):
         """The new-worktree form: a popup in tmux, else over the list; Claude starts in the worktree it makes."""
+        job = view["removal"]
+        if job and job["stage"] == "remove" and inside(job["plan"]["root"], root):
+            # The form reuses a worktree that's there, so it could start Claude in this one.
+            view["msg"] = f"{job['name']} is being removed."
+            return
         if tmux_mode and popup_ok():
             if view.get("popup"):
                 view["msg"] = "The worktree popup is already open."
@@ -1073,6 +1158,7 @@ def tui():
         if not tmux_mode:
             view["done"] = ("start", made)
             return
+        may_open(made["cwd"])
         view["msg"] = (tmux_open(None, new=True, cwd=made["cwd"], label=made["label"], prompt=made["prompt"])
                        or " ".join([f"Started “{made['label']}”."] + made["notes"]))
         select_after(reload(soon=True), f"worktree:{made['cwd']}")
@@ -1098,6 +1184,8 @@ def tui():
         if here:
             return start_claude_in(root, label, prompt)
         folder, sess = issue_session(issue)
+        if folder and not may_open(folder):
+            return
         if folder and sess:
             if not tmux_mode:
                 view["done"] = ("resume", sess)
@@ -1240,7 +1328,11 @@ def tui():
                 if view.get("selref") in refs:
                     view["sel"] = refs.index(view["selref"])
                 view["sel"] = min(view["sel"], max(0, len(items) - 1))
+                asked, view["asked"] = view["asked"], check_removal()
                 draw(stdscr, items)
+                if view["asked"] and not asked:
+                    # Keys pressed before the question showed mustn't answer it.
+                    curses.flushinp()
                 drawn = view["gen"]
             answers = []
             while True:
@@ -1264,7 +1356,8 @@ def tui():
                         return
                     if view["gen"] != drawn or time.time() >= view["redraw_at"]:
                         return
-            view["msg"] = ""
+            if time.time() >= view.get("keep_until", 0):
+                view["msg"] = ""
             h, _ = stdscr.getmaxyx()
             cur = items[view["sel"]] if items else None
             if view["help"]:
@@ -1297,6 +1390,11 @@ def tui():
                     return
                 view["sel"], view["top"] = (view["sel"], view["top"]) if ch in (curses.KEY_DOWN, curses.KEY_UP) else (0, 0)
                 return
+            if view["asked"] and ch in ("y", "Y", "n", "N", "\x1b"):
+                return answer_removal(ch)
+            if ch == "\x1b" and view["removal"] and view["removal"]["stage"] == "check":
+                view["msg"], view["removal"] = f"Gave up on removing {view['removal']['name']}.", None
+                return
             if ch == "\t":
                 return switch_tab()
             if view["tab"] == "issues" and not (ch in NAV or isinstance(ch, int) and ch not in (
@@ -1325,6 +1423,8 @@ def tui():
                 view["sel"] = 0
             elif ch in (curses.KEY_END, "G"):
                 view["sel"] = max(0, len(items) - 1)
+            elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n", "s", "w") and cur and not may_open(cur["cwd"]):
+                return
             elif ch in ("\n", "\r", curses.KEY_ENTER, "o", "n") and cur:
                 new = ch == "n" or cur["row"] != "session"
                 if new and not (cur.get("cwd") and os.path.isdir(cur["cwd"])):
@@ -1352,9 +1452,7 @@ def tui():
                 if not cur["isLive"]:
                     view["msg"] = "That session isn't running." if cur["isLive"] is False else f"Can't close it: it {why_kept(cur)}."
                     return
-                view["msg"] = f"Close “{cut(cur['title'], 36)}”? It stays resumable. y/n"
-                draw(stdscr, items)
-                if wait_key(stdscr) in ("y", "Y"):
+                if confirm(stdscr, items, f"Close “{cut(cur['title'], 36)}”? It stays resumable. y/n"):
                     view["msg"] = close_session(cur)
                     reload(soon=True)
                 else:
@@ -1382,25 +1480,11 @@ def tui():
                 view["marked"] |= empty
                 view["msg"] = f"Marked {len(empty)} empty session(s). Press ⌫ to delete them."
             elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur and cur["row"] == "worktree" and not view["marked"]:
-                view["msg"] = f"Checking {cur['title']}…"
-                draw(stdscr, items)
-                try:
-                    plan = cleanup_plan(cur["cwd"], view["all"])
-                except WalleError as e:
-                    view["msg"] = str(e)
+                if view["removal"]:
+                    view["msg"] = "One worktree at a time."
                     return
-                view["msg"] = plan["summary"] + " y/n"
-                draw(stdscr, items)
-                if wait_key(stdscr) not in ("y", "Y"):
-                    view["msg"] = "Kept it."
-                    return
-                view["msg"] = f"Removing {plan['name']}…"
-                draw(stdscr, items)
-                try:
-                    view["msg"] = do_cleanup(plan)
-                except WalleError as e:
-                    view["msg"] = str(e)
-                reload()
+                sessions = view["all"]
+                start_removal({"name": cur["title"], "cwd": cur["cwd"]}, "check", lambda: cleanup_plan(cur["cwd"], sessions, quiet_git))
             elif ch in (curses.KEY_BACKSPACE, curses.KEY_DC, "\x7f", "\b") and cur:
                 if cur["row"] == "project" and not view["marked"]:
                     view["msg"] = "A project stays; ⌫ on a worktree or a session removes that."
@@ -1415,9 +1499,7 @@ def tui():
                     return
                 skipped = f" ({len(blocked)} running{' or may run' if unsure else ''}, skipped)" if blocked else ""
                 one = f"“{cut(todo[0]['title'], 40)}”" if len(todo) == 1 else f"{len(todo)} sessions"
-                view["msg"] = f"Move {one} to the Trash{skipped}? y/n"
-                draw(stdscr, items)
-                if wait_key(stdscr) in ("y", "Y"):
+                if confirm(stdscr, items, f"Move {one} to the Trash{skipped}? y/n"):
                     done, errors = move_to_trash(todo)
                     view["marked"] -= {s["ref"] for s in todo}
                     reload()
@@ -1434,6 +1516,12 @@ def tui():
 
     os.environ.setdefault("ESCDELAY", "25")
     if tmux_mode:
-        import signal
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-    return curses.wrapper(run)
+    done, job = curses.wrapper(run), view["removal"]
+    if job and job["stage"] == "remove":
+        # Its thread would end with walle, or with the Claude that takes its place, and leave the worktree half removed.
+        print(f"Removing {job['name']}…", flush=True)
+        job["thread"].join()
+        signal.signal(signal.SIGINT, job["sigint"])
+        print(" ".join(filter(None, job["out"])))
+    return done
