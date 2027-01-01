@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .common import (
-    CLAUDE, CURRENT, HOME, age, clean_prompt, dir_size, iso_ms, sh_quote, short_names, size, text_of, where_of
+    CLAUDE, CURRENT, HOME, WalleError, age, clean_prompt, dir_size, iso_ms, sh_quote, short_names, size, text_of, where_of
 )
 
 
@@ -541,10 +541,14 @@ def trash(sessions, yes=False):
 
 def move_to_trash(todo):
     """Trash the sessions that why_kept() lets go; returns (count, error lines)."""
-    done, errors = 0, []
+    from .tokenlog import record
+    done, errors, unlogged = 0, [], []
+    todo = [s for s in todo if not why_kept(s)]
+    try:
+        record([s["paths"][0] for s in todo])
+    except WalleError as e:
+        unlogged.append(str(e))
     for s in todo:
-        if why_kept(s):
-            continue
         if s["status"]:
             # A finished background session: let Claude Code drop it from its list and remove its worktree safely.
             # By its full id: before 2.1.354, which refuses that, another session's uncommitted changes could go along.
@@ -558,7 +562,7 @@ def move_to_trash(todo):
             done += 1
         else:
             errors.append(f"error {s['ref']}: {(r.stderr or r.stdout).strip()[:200]}")
-    return done, errors
+    return done, errors + unlogged  # last, as the list shows only the first
 
 
 def project_roots(sessions):

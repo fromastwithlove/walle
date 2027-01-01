@@ -97,6 +97,10 @@ def size(n):
     return f"{n:.0f}T"
 
 
+def turned_on(setting):
+    return os.environ.get(setting, "on").strip().lower() not in ("off", "0", "no", "false")
+
+
 def append(path, text, limit):
     """Add text to a log only you can read; one of limit bytes first moves to <name>.1<suffix>, replacing the one there.
     Never raises: walle goes on without."""

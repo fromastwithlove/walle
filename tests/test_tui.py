@@ -525,6 +525,9 @@ def test_delete_keeps_a_session_that_may_still_run(press, monkeypatch):
     listed, trashed = tui.all_sessions, []
     monkeypatch.setattr(tui, "all_sessions", lambda: [{**s, "isLive": None if s["title"] == "Ant" else s["isLive"]} for s in listed()])
     monkeypatch.setattr(tui, "move_to_trash", lambda todo: (trashed.extend(s["title"] for s in todo) or len(todo), []))
+    recorded = []
+    monkeypatch.setattr(tui.tokenlog, "record", recorded.append)
+    press.sessions[-1]["paths"] = ["/dog.jsonl", "/dog"]
     monkeypatch.setattr("walle.sessions._agents_error", "boom")
     monkeypatch.setattr(curses, "flushinp", lambda: None)
     press("j\x7fx")
@@ -534,6 +537,7 @@ def test_delete_keeps_a_session_that_may_still_run(press, monkeypatch):
     press("j  \x7fy", without=("Dog",))
     assert "Move “Dog” to the Trash (1 running or may run, skipped)? y/n" in press.shots[4]
     assert trashed == ["Dog"]
+    assert ["/dog.jsonl"] in recorded
 
 
 # ---------- two repos with one name ----------
@@ -695,6 +699,23 @@ def test_the_list_opens_when_its_first_load_fails_and_fills_once_one_works(works
         workspace.failing = False
     workspace.run((FAILED, recover), ("Bug one", lambda: None))
     assert "Looking for sessions…" in opened[0] and "No sessions." not in opened[0]
+
+
+def test_the_token_log_is_added_to_after_a_load_but_not_after_each(workspace, monkeypatch):
+    recorded = []
+    monkeypatch.setattr(tui.tokenlog, "record", lambda transcripts: recorded.append(workspace.loads))
+    workspace.run(("Bug one", lambda: "r"), ("Refreshed.", lambda: None), (20, lambda: None))
+    assert workspace.loads > 1 and len(recorded) == 1
+
+
+def test_a_token_log_that_fails_leaves_the_list_alone(workspace, monkeypatch):
+    def fail(transcripts):
+        raise WalleError("Couldn't write the token log: disk full")
+    logged = []
+    monkeypatch.setattr(tui.tokenlog, "record", fail)
+    monkeypatch.setattr(tui, "log_error", lambda: logged.append(1))
+    screen = workspace.run(("Bug one", lambda: None), (20, lambda: None))
+    assert logged == [1] and "went wrong" not in screen
 
 
 # ---------- removing a worktree ----------

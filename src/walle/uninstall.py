@@ -203,7 +203,7 @@ def describe(p):
     if p["cache"]:
         rows.append(("cache", f"{short(p['cache'])} to the Trash"))
     if p["state"]:
-        rows.append(("state log", f"{short(p['state'])} to the Trash"))
+        rows.append(("logs", f"{short(p['state'])} to the Trash"))
     for link in p["links"]:
         rows.append(("link", short(link)))
     if p["clone"]:

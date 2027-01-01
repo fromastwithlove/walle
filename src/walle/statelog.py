@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from .common import HOME, append
+from .common import HOME, append, turned_on
 
 
 def state_home():
@@ -17,10 +17,6 @@ def state_home():
 STATE = state_home() / "walle"
 LOG = STATE / "states.jsonl"
 LIMIT = 5 * 1024 * 1024  # bytes before the log moves to states.1.jsonl, replacing the one there
-
-
-def enabled():
-    return os.environ.get("WALLE_STATE_LOG", "on").strip().lower() not in ("off", "0", "no", "false")
 
 
 def changes(before, sessions):
@@ -38,7 +34,7 @@ def changes(before, sessions):
 
 def write(rows, cwds, now=None, path=None):
     """Append one line per (session, from, to) in rows; cwds is {id: folder}. Never raises: the list goes on without."""
-    if not rows or not enabled():
+    if not rows or not turned_on("WALLE_STATE_LOG"):
         return
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if now is None else now))
     text = "".join(json.dumps({"time": stamp, "session": sid, "cwd": cwds.get(sid), "from": old, "to": new}) + "\n"

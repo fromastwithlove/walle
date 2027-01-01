@@ -13,7 +13,7 @@ import time
 from itertools import zip_longest
 from pathlib import Path
 
-from . import statelog
+from . import statelog, tokenlog
 from .cells import cut, fits, skip, width, wrap
 from .common import HOME, WalleError, age, append, short_names, size
 from .sessions import (
@@ -43,6 +43,7 @@ REFRESH = 10
 # half a second of CPU in a big repo.
 GIT_REFRESH, GIT_RESTING = 5, 30
 ORIGIN_REFRESH = 180  # s between looks for branches deleted on origin: a network call for each repo with a pushed branch
+TOKENS_REFRESH = 600  # s between looks for transcripts to add to the token log
 POLL = 100  # ms between looks at what the worker swapped in, while no key comes
 # What the worker reads into the list's data; nothing else changes them.
 LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "seen", "guessed", "beside", "asked", "entered",
@@ -348,7 +349,7 @@ def tui():
 
     view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
             "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "issue_roots": {}, "fetching": False,
-            "issues_due": 0, "origins_due": 0, "folds": {},
+            "issues_due": 0, "origins_due": 0, "tokens_due": 0, "folds": {},
             "removal": None, "question": False,  # the worktree on its way out, and whether its question is on screen
             "jumped": (None, None)}  # on the Issues tab: the row ! left selected, and where its round is
     palette = {}
@@ -433,6 +434,7 @@ def tui():
                 if loaded:
                     fetch_issues()
                     check_origins()
+                    record_tokens()
             except Exception:
                 view["msg"] = f"Something went wrong; details in {log_error()}"
 
@@ -471,6 +473,21 @@ def tui():
                 except Exception:
                     log_error()
             view["origins_due"] = time.time() + ORIGIN_REFRESH
+        threading.Thread(target=work, daemon=True).start()
+
+    def record_tokens(transcripts=None):
+        """Add what these transcripts spent to the token log, or every TOKENS_REFRESH seconds what all did, in the
+        background: one can be 30 MB."""
+        if transcripts is None:
+            if time.time() < view["tokens_due"]:
+                return
+            view["tokens_due"] = time.time() + TOKENS_REFRESH
+
+        def work():
+            try:
+                tokenlog.record(transcripts)
+            except Exception:
+                log_error()
         threading.Thread(target=work, daemon=True).start()
 
     def repo_name(root):
@@ -1084,6 +1101,7 @@ def tui():
             publish(live)
             fetch_issues()
             check_origins()
+            record_tokens()
         except Exception:
             view["msg"] = f"Something went wrong; details in {log_error()}"
         threading.Thread(target=worker, daemon=True).start()
@@ -1499,6 +1517,8 @@ def tui():
                     return
                 skipped = f" ({len(blocked)} running{' or may run' if unsure else ''}, skipped)" if blocked else ""
                 one = f"“{cut(todo[0]['title'], 40)}”" if len(todo) == 1 else f"{len(todo)} sessions"
+                # While you read the question, so the y finds them read.
+                record_tokens([p for s in todo for p in s["paths"][:1]])
                 if confirm(stdscr, items, f"Move {one} to the Trash{skipped}? y/n"):
                     done, errors = move_to_trash(todo)
                     view["marked"] -= {s["ref"] for s in todo}
