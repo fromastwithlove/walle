@@ -13,6 +13,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from . import statelog
+from .cells import cut, fits, skip, width, wrap
 from .common import HOME, WalleError, age, append, size
 from .sessions import (
     SPINNER, agents_error, all_sessions, answered, cmd_resume, last_turn, listed_worktrees, mark_of, move_to_trash,
@@ -44,7 +45,7 @@ LIVE = ("all", "roots", "worktrees", "pane_of", "checked", "sig", "states", "see
         "looks")
 ERRORS_LIMIT = 1024 * 1024  # bytes before errors.log moves to errors.1.log
 MESSAGE_FOR = 10  # s a message stays in tmux, where keys often go to Claude rather than the list
-MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, chars/s, s at its end
+MARQUEE_DELAY, MARQUEE_SPEED, MARQUEE_HOLD = 1.0, 6, 1.5  # s before a long selected name scrolls, cells/s, s at its end
 
 
 BAR = [("enter", "open"), ("n", "new"), ("t", "worktree"), ("s", "shell"), ("x", "close"), ("del", "delete"),
@@ -147,7 +148,7 @@ def help_rows(tab, width, prefix="^A"):
 
 
 class SafeScreen:
-    """curses raises when text touches the last cell or the window is tiny; the list just skips that text."""
+    """curses raises when text touches the last cell or the window is tiny; the list just skips that text. n counts cells."""
 
     def __init__(self, scr):
         self.scr = scr
@@ -156,8 +157,9 @@ class SafeScreen:
         h, w = self.scr.getmaxyx()
         if n <= 0 or y < 0 or y >= h or x < 0 or x >= w:
             return
+        text = cut(text, min(n, w - x))
         try:
-            self.scr.addnstr(y, x, text, min(n, w - x), attr)
+            self.scr.addnstr(y, x, text, len(text), attr)
         except Exception:
             pass
 
@@ -261,10 +263,11 @@ def flow(parts, room, cap):
     the part after a LABEL starts beside it, wrapped from there, so the label never ends a row alone."""
     rows, row, used = [], [], 0
     for text, attr, kind in parts:
-        if used + len(text) > room and row:
+        if used + width(text) > room and row:
             if row[-1][2] == LABEL and used < room:
-                row.append((text[:room - used], attr, False))
-                text = text[room - used:]
+                n = fits(text, room - used)
+                row.append((text[:n], attr, False))
+                text = text[n:]
             elif row[-1][2] is True:
                 row.pop()
             rows.append(row)
@@ -272,11 +275,12 @@ def flow(parts, room, cap):
         if kind is True and not row:
             continue
         text = text.lstrip() if not row else text
-        while len(text) > room:
-            rows.append([(text[:room], attr, False)])
-            text = text[room:]
+        while width(text) > room:
+            n = max(1, fits(text, room))
+            rows.append([(text[:n], attr, False)])
+            text = text[n:]
         row.append((text, attr, kind))
-        used += len(text)
+        used += width(text)
     if row and row[-1][2] is True:
         row.pop()
     if row:
@@ -626,9 +630,9 @@ def tui():
 
     def fit(text, room, selected):
         """The part of text that fits in room: a cut one ends in "…", a selected one scrolls through once."""
-        over = len(text) - room
+        over = width(text) - room
         if over <= 0 or room < 2:
-            return text[:max(0, room)]
+            return cut(text, room)
         if selected:
             t, run = time.time() - view["marquee"][1] - MARQUEE_DELAY, over / MARQUEE_SPEED
             if t < 0:
@@ -636,8 +640,8 @@ def tui():
             elif t < run + MARQUEE_HOLD:
                 view["wake"] = min(view["wake"], 1 / MARQUEE_SPEED if t < run else run + MARQUEE_HOLD - t)
                 start = min(over, int(t * MARQUEE_SPEED))
-                return text[start:start + room]
-        return text[:room - 1] + "…"
+                return cut(skip(text, start), room)
+        return cut(text, room - 1) + "…"
 
     def issue_details(cur, C, spread, room):
         """Below the Issues tab: a line each for an issue's status, priority and milestone, its repo, its last update; when a
@@ -652,8 +656,7 @@ def tui():
                 when = []
             return spread(error, when) if error or when else []
         if cur["row"] == "milestone":
-            about = textwrap.wrap(cur["about"] or "", room, max_lines=3, placeholder="…")
-            return [[(line, C["soft"])] for line in about] + flow([(cur["url"] or "", C["muted"], False)], room, 2)
+            return [[(line, C["soft"])] for line in wrap(cur["about"] or "", room, 3)] + flow([(cur["url"] or "", C["muted"], False)], room, 2)
         icon, role = status_look(cur)
         status = [(f"{icon} ", C[role]), (cur["status"], C["soft"])]
         if cur.get("priority") in PRIORITIES:
@@ -691,10 +694,10 @@ def tui():
         if view["typing"] is not None:
             stdscr.addnstr(0, 1, "/ ", 2, C["accent"])
             room = max(1, w - 4 - len(str(count)) - 2)
-            typed = view["query"][-room:]
+            typed = skip(view["query"], width(view["query"]) - room)
             stdscr.addnstr(0, 3, typed, room, C["chosen"])
             stdscr.addnstr(0, w - 1 - len(str(count)), str(count), len(str(count)), C["muted"])
-            cursor = (0, 3 + len(typed))
+            cursor = (0, 3 + width(typed))
         else:
             total = sum(len(s.get("items", [])) for s in view["issues"]["sources"].values())
             x = 1
@@ -735,7 +738,7 @@ def tui():
         # Details of the highlighted session, wrapped to the width: folder, then git state, messages and cost
         def spread(left, right):
             """left at the start of the row and right at its end; both flowed on when they don't fit side by side."""
-            lw, rw, room = sum(len(x[0]) for x in left), sum(len(x[0]) for x in right), max(1, w - 2)
+            lw, rw, room = sum(width(x[0]) for x in left), sum(width(x[0]) for x in right), max(1, w - 2)
             if not left or lw + 3 + rw > room:
                 return flow(left + ([("   ", C["rule"], True)] if left else []) + right, room, 2)
             return [[(x[0], x[1]) for x in left] + [(" " * (room - lw - rw), C["rule"])] + [(x[0], x[1]) for x in right]]
@@ -809,10 +812,9 @@ def tui():
             if done:
                 live = any(why_kept(x) for x in view["all"] if x.get("worktreePath") == cur["cwd"])
                 details += flow([(text, C[role], kind) for text, role, kind in done_line(cur["title"], done, g, live)], room, 2)
-        import textwrap
         if view["msg"] != view.get("msg_shown"):
             view["msg_shown"], view["msg_at"] = view["msg"], time.time()
-        notes = textwrap.wrap(view["msg"], max(1, w - 2))[:4]
+        notes = wrap(view["msg"], max(1, w - 2), 4)
         # Body: a project row, its sessions, then each worktree row with its sessions indented
         twins = {}
         for x in items:
@@ -831,20 +833,20 @@ def tui():
         widths = {}
         for x in (i for x in items for i in (x["issues"] if x.get("folded") else [x])):
             if x["row"] == "issue":
-                widths[x["group"]] = max(widths.get(x["group"], 0), len(x["label"]))
+                widths[x["group"]] = max(widths.get(x["group"], 0), width(x["label"]))
         if picking:
             issue = picking["issue"]
             ask = f"Start {issue.get('team')} issues in which repo?" if picking["team"] else f"Start {issue['label']} in which repo?"
             stdscr.addnstr(body_top, 3, ask, w - 4, C["project"])
             now = None if picking["team"] else issue_root(issue)
-            width = max(len(project) for project, _ in picking["choices"])
+            longest = max(width(project) for project, _ in picking["choices"])
             for n, (project, root) in enumerate(picking["choices"][:max(0, body_h - 1)]):
                 chosen, y = n == picking["i"], body_top + 1 + n
                 stdscr.addnstr(y, 1, "❯" if chosen else " ", 1, C["selection"])
                 stdscr.addnstr(y, 3, project, w - 4, C["selected"] if chosen else C["text"])
-                if root == now and 3 + width + 2 + 9 <= w - 1:
-                    stdscr.addnstr(y, 3 + width + 2, "⑂", 1, C["tag"] if worktree_of(issue, root) else C["success"])
-                    stdscr.addnstr(y, 3 + width + 4, "current", 7, C["muted"])
+                if root == now and 3 + longest + 2 + 9 <= w - 1:
+                    stdscr.addnstr(y, 3 + longest + 2, "⑂", 1, C["tag"] if worktree_of(issue, root) else C["success"])
+                    stdscr.addnstr(y, 3 + longest + 4, "current", 7, C["muted"])
         needing = {s["worktreePath"] for s in view["all"] if issues_tab and s["isLive"] and s.get("worktreePath")
                    and mark_of(state_for(s), True) == "!"}
         for row, s in enumerate([] if picking else items[view["top"]:view["top"] + body_h]):
@@ -854,13 +856,13 @@ def tui():
             if s["row"] == "heading":
                 title = fit(s["title"], w - 4, selected)
                 stdscr.addnstr(y, 3, title, w - 4, C["project"])
-                x = 3 + len(title)
+                x = 3 + width(title)
                 ends = C[ends_role(s.get("ends"))]
                 for text, attr in ((f"  {s['note']}", C["note"]), (f"  {until(s['ends'])}" if s.get("ends") else "", ends),
                                    (f"  {s['error']}" if s.get("error") else "", C["error"])):
-                    if text and x + len(text) <= w - 1:
-                        stdscr.addnstr(y, x, text, len(text), attr)
-                        x += len(text)
+                    if text and x + width(text) <= w - 1:
+                        stdscr.addnstr(y, x, text, width(text), attr)
+                        x += width(text)
                 continue
             if s["row"] == "milestone":
                 if s["folded"] and needing and any(worktree_of(i, issue_root(i)) in needing for i in s["issues"]):
@@ -868,7 +870,7 @@ def tui():
                 stdscr.addnstr(y, 5, "▸" if s["folded"] else "▾", 1, C["muted"])
                 title = fit(s["title"], w - 8, selected)
                 stdscr.addnstr(y, 7, title, w - 8, C["project"])
-                x = 7 + len(title)
+                x = 7 + width(title)
                 due = [(due_in(days := days_until(s["due"])), C[days_role(days)])] if s.get("due") else []
                 for text, attr in (*due, (progress(s), C["muted"])):
                     if text and x + 2 + len(text) <= w - 1:
@@ -904,13 +906,13 @@ def tui():
                 name = fit(s["title"], w - 8, selected)
                 stdscr.addnstr(y, 5, "⑂ ", 2, C["tag"])
                 stdscr.addnstr(y, 7, name, w - 8, C["chosen"] if selected else C["text"] if s["count"] else C["muted"])
-                x = 7 + len(name)
+                x = 7 + width(name)
                 for text, role in worktree_badges(g, s["title"], done_issue(view["issues"], s["title"], s["root"])):
                     text = "  " + text
-                    if x + len(text) > w - 1:
+                    if x + width(text) > w - 1:
                         break
-                    stdscr.addnstr(y, x, text, len(text), C[role])
-                    x += len(text)
+                    stdscr.addnstr(y, x, text, width(text), C[role])
+                    x += width(text)
                 continue
             pad = 2 * s.get("depth", 0)
             stdscr.addnstr(y, 2, "•" if s["ref"] in view["marked"] else " ", 1, C["mark"])
@@ -941,8 +943,8 @@ def tui():
             attr = C["accent"] if s["ref"] == shown_ref else C["chosen"] if selected else (C["text"] if s["isLive"] else C["soft"])
             room = w - x - 1
             shown_title = fit(title, room, selected)
-            stdscr.addnstr(y, x, shown_title, len(shown_title), attr)
-            x2, left = x + len(shown_title), room - len(shown_title)
+            stdscr.addnstr(y, x, shown_title, room, attr)
+            x2, left = x + width(shown_title), room - width(shown_title)
             extra = next((l for l in labels if len(l) <= left), "")
             if extra:
                 stdscr.addnstr(y, x2, extra, len(extra), C["muted"])
@@ -957,8 +959,8 @@ def tui():
         for n, row in enumerate(details):
             x = 1
             for text, attr in row:
-                stdscr.addnstr(bottom - 1 - len(notes) - len(details) + n, x, text, len(text), attr)
-                x += len(text)
+                stdscr.addnstr(bottom - 1 - len(notes) - len(details) + n, x, text, width(text), attr)
+                x += width(text)
         for n, line in enumerate(notes):
             stdscr.addnstr(bottom - 1 - len(notes) + n, 1, line, w - 2, C["note"])
         stdscr.addnstr(bottom - 1, 0, "─" * (w - 1), w - 1, C["rule"])
@@ -969,7 +971,7 @@ def tui():
                     # Two keys with longer words: laid out one after the other, not in the grid.
                     stdscr.addnstr(bottom + n, x, key, len(key), C["key"])
                     stdscr.addnstr(bottom + n, x + len(key) + 1, what, max(0, w - x - len(key) - 2), C["label"])
-                    x += len(key) + 1 + len(what) + 2
+                    x += len(key) + 1 + width(what) + 2
                     continue
                 x = 1 + c * 13
                 stdscr.addnstr(bottom + n, x, key, 5, C["key"])
@@ -1207,7 +1209,7 @@ def tui():
         more = sum(1 for m in marks.values() if m == "!") - 1
         rest = f"{more} more need you; ! goes on." if more else ""
         if not tmux_mode:
-            view["msg"] = f"“{found['title'][:40]}” needs you; it runs elsewhere. {rest}".strip()
+            view["msg"] = f"“{cut(found['title'], 40)}” needs you; it runs elsewhere. {rest}".strip()
             return
         view["msg"] = tmux_open(found) or rest
         reload()
@@ -1348,7 +1350,7 @@ def tui():
                 if not cur["isLive"]:
                     view["msg"] = "That session isn't running." if cur["isLive"] is False else f"Can't close it: it {why_kept(cur)}."
                     return
-                view["msg"] = f"Close “{cur['title'][:36]}”? It stays resumable. y/n"
+                view["msg"] = f"Close “{cut(cur['title'], 36)}”? It stays resumable. y/n"
                 draw(stdscr, items)
                 if wait_key(stdscr) in ("y", "Y"):
                     view["msg"] = close_session(cur)
@@ -1365,7 +1367,7 @@ def tui():
             elif ch == "w" and cur and cur["row"] == "session":
                 try:
                     cmd_resume(cur, quiet=True)
-                    view["msg"] = f"Opened in a new Terminal window: {cur['title'][:50]}"
+                    view["msg"] = f"Opened in a new Terminal window: {cut(cur['title'], 50)}"
                 except (subprocess.CalledProcessError, OSError) as e:
                     view["msg"] = f"Couldn't open Terminal: {e}"
             elif ch == " " and cur:
@@ -1410,7 +1412,7 @@ def tui():
                                    else "Running sessions and this session can't be deleted.")
                     return
                 skipped = f" ({len(blocked)} running{' or may run' if unsure else ''}, skipped)" if blocked else ""
-                one = f"“{todo[0]['title'][:40]}”" if len(todo) == 1 else f"{len(todo)} sessions"
+                one = f"“{cut(todo[0]['title'], 40)}”" if len(todo) == 1 else f"{len(todo)} sessions"
                 view["msg"] = f"Move {one} to the Trash{skipped}? y/n"
                 draw(stdscr, items)
                 if wait_key(stdscr) in ("y", "Y"):

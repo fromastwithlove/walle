@@ -8,6 +8,7 @@ import pytest
 
 from conftest import commit, git
 from walle import issues, popup, worktrees
+from walle.cells import width
 from walle.popup import Form
 
 ENTER, ESC, TAB, BACK_TAB, BACKSPACE = "\n", "\x1b", "\t", curses.KEY_BTAB, "\x7f"
@@ -27,8 +28,9 @@ class Screen:
         self.cells = [[" "] * self.size[1] for _ in range(self.size[0])]
 
     def addnstr(self, y, x, text, n, attr=0):
-        for i, c in enumerate(text[:n]):
-            self.cells[y][x + i] = c
+        for c in text[:n]:
+            self.cells[y][x:x + width(c)] = [c] + [""] * (width(c) - 1)
+            x += width(c)
 
     def move(self, y, x):
         if not (0 <= y < self.size[0] and 0 <= x < self.size[1]):
@@ -338,6 +340,24 @@ def test_news_keeps_the_branches_up_and_down_go_through(repo):
     form = press(opened(repo), "ABC-1", TAB * 3, curses.KEY_DOWN)
     form.learn(fetch=True)
     assert form.base.text == "a" and press(form, curses.KEY_DOWN).base.text == "b"
+
+
+def test_the_cursor_follows_wide_characters_and_stays_in_a_full_field(repo):
+    form = press(opened(repo), "ABC-1", TAB * 3, BACKSPACE * 20)
+    lines(form)
+    start = form.scr.scr.cursor[1]
+    assert line(press(form, "機能/a"), "Base").endswith("機能/a")
+    assert form.scr.scr.cursor[1] == start + 6
+    press(form, curses.KEY_LEFT, curses.KEY_LEFT, curses.KEY_LEFT)
+    lines(form)
+    assert form.scr.scr.cursor[1] == start + 2
+    assert line(press(form, curses.KEY_END, "能" * 40), "Base").endswith("能" * 20)
+    press(form, *[curses.KEY_LEFT] * 5)
+    lines(form)
+    y, x = form.scr.scr.cursor
+    assert form.scr.scr.cells[y][x] == "能"
+    assert all(width("".join(row)) == form.scr.scr.size[1] for row in form.scr.scr.cells)
+    assert form.scr.scr.cursor[1] < form.scr.scr.size[1]
 
 
 def test_an_emptied_base_goes_back_to_the_default(repo):

@@ -9,6 +9,7 @@ import types
 import pytest
 
 from walle import tui
+from walle.cells import width
 from walle.tui import (
     HELP, HELP_COLUMN, LABEL, context_role, done_line, ends_role, flow, help_rows, status_look, worktree_badges
 )
@@ -121,21 +122,29 @@ def test_help_rows_go_to_two_shorter_columns_of_whole_sections_when_two_fit():
 class Screen:
     """A terminal that presses keys as soon as the list asks for one, and keeps what was drawn before each, and the first frame."""
 
-    def __init__(self, keys):
-        self.keys, self.shots, self.rows, self.first = list(keys), [], {}, None
+    def __init__(self, keys, width=160):
+        self.keys, self.shots, self.rows, self.first, self.width = list(keys), [], {}, None, width
 
     def getmaxyx(self):
-        return 40, 160
+        return 40, self.width
 
     def erase(self):
         self.rows = {}
 
     def addnstr(self, y, x, text, n, *attr):
-        row = self.rows.get(y, "").ljust(x)
-        self.rows[y] = row[:x] + text[:n] + row[x + len(text[:n]):]
+        """Like curses: n counts characters, a wide one takes two cells, and what doesn't fit goes on in the next row."""
+        for c in text[:n]:
+            if x + width(c) > self.width:
+                y, x = y + 1, 0
+            row = self.rows.setdefault(y, [" "] * self.width)
+            if width(c):
+                row[x:x + width(c)] = [c] + [""] * (width(c) - 1)
+            else:
+                row[x - 1] += c
+            x += width(c)
 
     def text(self):
-        return "\n".join(row for _, row in sorted(self.rows.items()))
+        return "\n".join("".join(row) for _, row in sorted(self.rows.items()))
 
     def refresh(self):
         self.first = self.first or self.text()
@@ -174,10 +183,10 @@ def press(monkeypatch, tmp_path):
     monkeypatch.setattr(curses, "curs_set", lambda n: None)
     monkeypatch.setattr(curses, "has_colors", lambda: False)
 
-    def run(keys, without=()):
+    def run(keys, without=(), columns=160):
         for s in sessions:
             s["isLive"] = s["title"] not in without
-        screen = Screen([*keys, "q"])
+        screen = Screen([*keys, "q"], columns)
         monkeypatch.setattr(curses, "wrapper", lambda f: f(screen))
         tui.tui()
         run.shots, run.first = screen.shots, screen.first
@@ -188,7 +197,7 @@ def press(monkeypatch, tmp_path):
                 row = next(line for line in shot.splitlines() if line.startswith(" ❯"))
                 out.append((named and named.group(1), re.search(r"#\d|my-app|[A-Z]\w+( one| two)?", row).group()))
         return out
-    run.issues = issues
+    run.sessions, run.issues = sessions, issues
     return run
 
 
@@ -441,6 +450,70 @@ def test_titles_stay_in_their_column_when_a_fold_hides_the_longest_number(press)
     press("\tj\n", without=UNPLANNED)
     before, after = (next(line for line in shot.splitlines() if "Settings screen" in line) for shot in press.shots[-2:])
     assert before.index("Settings") == after.index("Settings")
+
+
+WIDE = ["ダークモード切り替えを追加する" * 8, "深色模式" * 30, "다크 모드 " * 30, "Fix 🚀 emoji 🎉 " * 15, "が\u3099" * 90, "👍\U0001f3fd❤\ufe0f" * 60]
+
+
+@pytest.mark.parametrize("columns", [40, 41, 100])
+@pytest.mark.parametrize("tab", ["", "\t"])
+def test_wide_titles_stay_on_their_row_and_end_in_an_ellipsis(press, columns, tab):
+    for session, title in zip(press.sessions, WIDE):
+        session["title"] = title
+    for issue, title in zip(press.issues, WIDE):
+        issue["title"] = title
+    press(tab, columns=columns)
+    lines = press.shots[-1].splitlines()
+    assert {width(line) for line in lines} == {columns}
+    rows = [line for line in lines if "…" in line]
+    assert len(rows) == (3 if tab else 5)
+    assert all(width(line.rstrip()) in (columns - 1, columns - 2) for line in rows)
+    assert all(re.match(r" [❯ ] *[!⑂○]", line) for line in rows)
+
+
+def test_the_label_after_a_wide_title_starts_two_cells_after_it(press):
+    for session in press.sessions[:2]:
+        session.update(title="ダーク", worktreePath=None, worktree=None)
+    press("")
+    rows = [line for line in press.shots[-1].splitlines() if "ダーク" in line]
+    assert len(rows) == 2 and all(re.search(r"ダーク  #\w{3}", line) for line in rows)
+
+
+def test_a_wide_branch_name_shows_whole_after_its_worktree(press, monkeypatch):
+    def look(self):
+        time.sleep(0.02)
+        self.shots.append(self.text())
+        return "q" if "機能" in self.shots[-1] or len(self.shots) > 200 else "j"
+
+    monkeypatch.setattr(tui, "git_state", lambda cwd: {**CLEAN, "branch": "機能/ログイン-修正", "upstream": True, "ahead": 0, "behind": 0})
+    monkeypatch.setattr(Screen, "get_wch", look)
+    press("")
+    assert re.search(r"⑂ GH-\d  (done  )?機能/ログイン-修正 ", press.shots[-1])
+
+
+def test_a_long_wide_name_scrolls_to_its_end_and_back(press, monkeypatch):
+    now, get_wch = [1000.0], Screen.get_wch
+
+    def later(screen):
+        now[0] += 0.5
+        return get_wch(screen)
+
+    monkeypatch.setattr("walle.tui.time.time", lambda: now[0])
+    monkeypatch.setattr(Screen, "get_wch", later)
+    press.sessions[0]["title"] = title = "一二三四五六七八九十百千万億兆京"
+    press("jj" + "z" * 30, columns=40)
+    rows = [next(line for line in shot.splitlines() if line.startswith(" ❯")) for shot in press.shots[2:]]
+    parts = [row[11:].rstrip() for row in rows]
+    assert all(width(row) == 40 for row in rows)
+    assert parts[0] == parts[-1] == "一二三四五六七八九十百千万…"
+    assert "三四五六七八九十百千万億兆京" in parts
+
+
+def test_the_search_cursor_follows_wide_characters(press, monkeypatch):
+    at = []
+    monkeypatch.setattr(Screen, "move", lambda self, y, x: at.append((y, x)), raising=False)
+    press("/ダークa\n")
+    assert at[-4:] == [(0, 5), (0, 7), (0, 9), (0, 10)]
 
 
 def test_delete_keeps_a_session_that_may_still_run(press, monkeypatch):

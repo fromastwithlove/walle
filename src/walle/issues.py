@@ -63,7 +63,7 @@ def http_json(url, headers, body=None, pages=1):
 
 
 def plain(text):
-    """Text without emoji and other symbols: they take two cells in a terminal, which curses doesn't count."""
+    """Text without emoji and other symbols, on one line."""
     kept = "".join(c for c in text or "" if unicodedata.category(c) not in ("So", "Cf", "Cs", "Co")
                    and not 0xFE00 <= ord(c) <= 0xFE0F and not 0x1F3FB <= ord(c) <= 0x1F3FF)
     return " ".join(kept.split())

@@ -1,5 +1,6 @@
 """walle in a terminal of our own, on a throwaway tmux server: what it asks the terminal and what it draws there."""
 
+import json
 import os
 import re
 import shutil
@@ -44,6 +45,24 @@ def test_coming_back_to_the_terminal_asks_once_and_the_list_and_the_tmux_bar_fol
         assert terminal.asked == 1
     screen = e2e("screen").stdout
     assert "No sessions." in screen and "rgb:" not in screen
+
+
+def test_titles_with_wide_characters_keep_to_their_row(e2e, terminal):
+    """Through the real curses and tmux, which count some characters differently."""
+    folder = Path(e2e.state.read_text().strip())
+    project = folder / "home" / ".claude" / "projects" / "app"
+    project.mkdir(parents=True)
+    titles = ["ダークモード切り替えを追加する" * 12, "深色模式" * 40, "다크 모드 " * 40, "Fix 🚀 the 🎉 header " * 12,
+              "👍\U0001f3fd❤\ufe0f1\ufe0f\u20e3" * 40, "\U0001f468\u200d\U0001f469\u200d\U0001f467" * 30, "tab\tline\nbreak " * 20,
+              "✌\ufe0f☝\ufe0f✍\U0001f3fd⛹\ufe0f" * 30]
+    for n, title in enumerate(titles):
+        entries = [{"type": "user", "cwd": str(folder / "project"), "timestamp": "2026-01-01T00:00:00Z", "message": {"content": "Hi"}},
+                   {"type": "custom-title", "customTitle": title}]
+        (project / f"0000000{n}-0000-4000-8000-000000000000.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries))
+    e2e("keys", "r")
+    assert e2e("wait", "深色模式").returncode == 0
+    rows = [line.split("│")[0] for line in e2e("screen").stdout.splitlines()]
+    assert len([row for row in rows if re.match(r" [❯ ] +now  \S.*… *$", row)]) == len(titles)
 
 
 def test_switching_to_a_window_draws_it_at_its_full_size_at_once(e2e, terminal):
