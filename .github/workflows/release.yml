@@ -66,11 +66,11 @@ jobs:
       runner: macos-latest
       ref: ${{ needs.bump.outputs.sha }}
 
-  # Beside the tests, as macOS runners can take minutes to start. Its table goes into the notes; without one, or when it
-  # takes too long, the release goes on: see docs/decisions/0024.
+  # On Linux, where the times are far steadier than on a macOS runner. Its table goes into the notes; without one, or when
+  # it takes too long, the release goes on: see docs/decisions/0024.
   bench:
     needs: bump
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 20
     permissions:
@@ -87,13 +87,12 @@ jobs:
         timeout-minutes: 15
         env:
           VERSION: ${{ needs.bump.outputs.version }}
-          HOMEBREW_NO_AUTO_UPDATE: 1
         # The tag is only for this clone, to name the new version in the table.
         run: |
           before=$(python3 .github/release.py before "$VERSION")
           [ -n "$before" ] || exit 0
           git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null || git tag "v$VERSION"
-          command -v tmux > /dev/null || brew install --quiet tmux
+          command -v tmux > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq tmux; }
           python3 scripts/bench "$before" "v$VERSION" > "$RUNNER_TEMP/table.md"
           cat "$RUNNER_TEMP/table.md" >> "$GITHUB_STEP_SUMMARY"
           { echo "table<<END_OF_TABLE"; cat "$RUNNER_TEMP/table.md"; echo "END_OF_TABLE"; } >> "$GITHUB_OUTPUT"
