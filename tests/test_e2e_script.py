@@ -35,6 +35,17 @@ def test_start_again_replaces_the_run_before(e2e):
     assert Path(e2e.state.read_text().strip()).is_dir()
 
 
+def test_stop_waits_for_what_still_writes_in_the_folder(e2e):
+    e2e("start")
+    folder = Path(e2e.state.read_text().strip())
+    late = "trap 'sleep 0.5; mkdir -p \"$HOME/late\"; exit' HUP; touch \"$HOME/ready\"; while :; do sleep 0.05; done"
+    assert e2e("tmux", "new-window", "-d", "sh", "-c", late).returncode == 0
+    assert in_time((folder / "home" / "ready").exists)
+    assert e2e("stop").returncode == 0
+    time.sleep(1)
+    assert not folder.exists()
+
+
 def test_a_start_that_fails_leaves_nothing(e2e, tmp_path):
     folders = lambda: set(Path(os.environ.get("TMPDIR", "/tmp")).glob("walle-e2e.*"))  # noqa: E731
     before = folders()
