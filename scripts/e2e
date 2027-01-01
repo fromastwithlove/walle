@@ -8,28 +8,34 @@
 #   sh scripts/e2e keys KEY...          tmux send-keys to walle: keys j Enter
 #   sh scripts/e2e screen               what's on screen
 #   sh scripts/e2e tmux ARGS...         a tmux command on that walle server: tmux show -gv @c_text
+#   sh scripts/e2e walle ARGS...        a walle command in that run, in the folder it started in: walle clean APP-123
 #   sh scripts/e2e stop                 kill both servers and remove the folder
 #
+# walle runs from a copy of this clone in that folder, so `walle uninstall` removes that one; `start` again after an edit.
 # `claude` is a stand-in: Claude Code isn't logged in with a temporary HOME. It only lists the sessions in agents.json in
 # that folder whose process runs. Change a status there (busy, idle, or waiting with a waitingFor of "permission prompt"
 # or "input needed"), then `keys r` shows it. Any other `claude` ends at once, so opening a session shows nothing.
-# Deleting a session moves its made-up transcript to your own Trash: /usr/bin/trash doesn't go by HOME.
+# What walle moves to the Trash goes to the trash folder in that folder, not to your Trash.
 # Copies go to the file clipboard in that folder, not to your clipboard.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 state=${E2E_STATE:-$(git -C "$root" rev-parse --absolute-git-dir)/walle-e2e}
 uid=$(id -u)
-unset TMUX TMUX_PANE
+unset TMUX TMUX_PANE GIT_CONFIG_GLOBAL
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 
 # Our own tmux calls name the socket by full path: with -L, a missing TMUX_TMPDIR would fall back to the real one.
 outer() { tmux -S "$dir/e2e" -f "$dir/outer.conf" "$@"; }
 inner() { tmux -S "$dir/tmux-$uid/walle" "$@"; }
 
+enter() {
+    export TMUX_TMPDIR="$dir" HOME="$dir/home" PATH="$dir/bin:$PATH" WALLE_TRASH="'$dir/bin/trash'" GIT_CONFIG_NOSYSTEM=1
+}
+
 use() {
     dir=$(cat "$state" 2>/dev/null)
     [ -d "$dir" ] || { echo "e2e: nothing running; sh scripts/e2e start" >&2; exit 1; }
-    export TMUX_TMPDIR="$dir" HOME="$dir/home" PATH="$dir/bin:$PATH"
+    enter
 }
 
 stop() {
@@ -61,6 +67,13 @@ wait_for() {
     echo "e2e: no \"$*\" on screen after ${secs} s:" >&2
     screen >&2
     exit 1
+}
+
+walle() {
+    # `cd ""` succeeds and stays, which could be in a repo of yours.
+    at=$(outer display-message -p -t e2e '#{pane_start_path}' 2>/dev/null)
+    [ -n "$at" ] && cd "$at" || { echo "e2e: the run has ended; sh scripts/e2e start" >&2; exit 1; }
+    exec "$dir/walle/walle" "$@"
 }
 
 # A made-up session: TITLE FOLDER [STATUS [WAITING_FOR]], ended without a status. The transcript ends with a finished
@@ -109,7 +122,9 @@ start() {
     printf '%s\n' "$dir" > "$state"
     trap stop EXIT
     trap 'exit 1' HUP INT TERM
-    mkdir "$dir/home" "$dir/bin"
+    mkdir "$dir/home" "$dir/bin" "$dir/trash" "$dir/walle"
+    cp -Rp "$root/src" "$root/walle" "$dir/walle" && git init -q "$dir/walle" || exit 1
+    ln -s ../walle/walle "$dir/bin/walle"
     : > "$dir/home/.zshrc"
     echo "[]" > "$dir/agents.json"
     cat > "$dir/bin/claude" <<'END'
@@ -127,11 +142,26 @@ if sys.argv[1:2] == ["agents"]:
     with open(os.path.join(os.path.dirname(__file__), "..", "agents.json")) as f:
         print(json.dumps([row for row in json.load(f) if "pid" not in row or runs(row)]))
 END
-    chmod 755 "$dir/bin/claude"
+    cat > "$dir/bin/trash" <<'END'
+#!/bin/sh
+# `stop` removes the run's trash for good, so nothing from outside the run may go there.
+run=$(cd "$(dirname "$0")/.." && pwd -P)
+for path; do
+    case $(cd "$(dirname "$path")" && pwd -P)/ in
+        "$run"/*) ;;
+        *) echo "e2e: $path is outside the run" >&2; exit 1 ;;
+    esac
+done
+# A folder each: a session's folders all have its id as their name.
+for path; do
+    to=$(mktemp -d "$run/trash/XXXXXX") && mv -- "$path" "$to" || exit 1
+done
+END
+    chmod 755 "$dir/bin/claude" "$dir/bin/trash"
     mkdir -p "$dir/home/.config/walle"
     printf 'set -s copy-command "cat > %s/clipboard"\nset -gF @walle_clipboard "#{copy-command}"\n' "'$dir'" \
         > "$dir/home/.config/walle/tmux.conf"
-    export TMUX_TMPDIR="$dir" HOME="$dir/home" PATH="$dir/bin:$PATH" GIT_CONFIG_NOSYSTEM=1
+    enter
     folder=${1:-$dir/project}
     if [ -z "${1-}" ]; then
         git init -q "$folder" &&
@@ -141,7 +171,7 @@ END
     # Without a status bar the pane is the whole 160×45; a walle that exits keeps its last screen to look at.
     printf 'set -g status off\nset -g remain-on-exit on\n' > "$dir/outer.conf"
     [ -z "$seeded" ] || seed
-    outer new-session -d -s e2e -x 160 -y 45 -c "$folder" "exec '$root/walle'" || exit 1
+    outer new-session -d -s e2e -x 160 -y 45 -c "$folder" "exec '$dir/walle/walle'" || exit 1
     tries=200
     until inner has-session -t =walle 2>/dev/null; do
         tries=$((tries - 1))
@@ -158,6 +188,7 @@ case ${1-} in
     keys) shift; use; outer send-keys -t e2e "$@" ;;
     screen) use; screen ;;
     tmux) shift; use; inner "$@" ;;
+    walle) shift; use; walle "$@" ;;
     stop) stop ;;
-    *) sed -n '3,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
+    *) sed -n '3,19s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

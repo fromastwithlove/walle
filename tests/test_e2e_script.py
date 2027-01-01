@@ -9,6 +9,8 @@ import pytest
 
 from walle.sessions import STATES, alive, session_state
 
+ROOT = Path(__file__).resolve().parents[1]
+
 pytestmark = pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
 
 
@@ -62,14 +64,18 @@ def test_keys_go_to_walle(e2e):
 class Seeded:
     def __init__(self, e2e):
         assert e2e("start", "--seed").returncode == 0
+        self.e2e = e2e
         self.folder = Path(e2e.state.read_text().strip())
         self.agents = self.folder / "agents.json"
         self.pids = [row["pid"] for row in json.loads(self.agents.read_text())]
 
     def walle(self, *args):
-        env = {**os.environ, "HOME": str(self.folder / "home"), "PATH": f"{self.folder / 'bin'}:{os.environ['PATH']}"}
-        root = Path(__file__).resolve().parents[1]
-        return subprocess.run([str(root / "walle"), *args], env=env, capture_output=True, text=True, check=True).stdout
+        out = self.e2e("walle", *args)
+        assert out.returncode == 0, out.stdout + out.stderr
+        return out.stdout
+
+    def trashed(self):
+        return sorted(p.name for p in (self.folder / "trash").glob("*/*"))
 
     def states(self):
         """title -> its state, None for one that has ended."""
@@ -132,3 +138,62 @@ def test_a_seeded_start_takes_no_folder_and_leaves_the_run_before(e2e, tmp_path)
         assert out.returncode != 0 and "--seed" in out.stderr
     assert e2e.state.read_text() == before and Path(before.strip()).is_dir()
     assert [p.name for p in tmp_path.iterdir()] == ["state"]
+
+
+# ---------- the Trash and the clone of a run ----------
+
+def test_a_session_deleted_in_the_list_goes_to_the_runs_trash(e2e, seeded):
+    assert e2e("wait", "Write the changelog").returncode == 0
+    e2e("keys", "/")
+    e2e("keys", "-l", "changelog")
+    e2e("keys", "Enter")
+    assert in_time(lambda: "Fix login crash" not in e2e("screen").stdout)
+    e2e("keys", "j", "BSpace")
+    assert e2e("wait", "Trash? y/n").returncode == 0
+    e2e("keys", "y")
+    assert e2e("wait", "Moved 1 session(s)").returncode == 0
+    assert seeded.trashed() == ["00000004-0000-4000-8000-000000000000.jsonl"]
+
+
+def test_a_worktrees_sessions_go_to_the_runs_trash(seeded):
+    pid = next(row["pid"] for row in json.loads(seeded.agents.read_text()) if row["name"] == "Plan the offline mode")
+    os.kill(pid, 1)
+    assert in_time(lambda: not alive(pid))
+    assert "1 session(s) to the Trash" in seeded.walle("clean", "APP-123", "--yes")
+    assert seeded.trashed() == ["00000005-0000-4000-8000-000000000000.jsonl"]
+
+
+def test_uninstall_in_a_run_takes_the_runs_walle_and_not_this_clone(seeded):
+    assert in_time((seeded.folder / "home" / ".local" / "state" / "walle").is_dir)
+    said = seeded.walle("uninstall", "--yes")
+    assert "Couldn't remove" not in said
+    # Settings, cache, logs and the clone: each is a folder called walle.
+    assert seeded.trashed() == ["walle"] * 4
+    assert not (seeded.folder / "walle").exists() and not (seeded.folder / "bin" / "walle").is_symlink()
+    assert str(ROOT) not in said and (ROOT / "walle").is_file()
+
+
+def test_a_sessions_folders_of_the_same_name_all_go_to_the_runs_trash(seeded):
+    sid = "00000004-0000-4000-8000-000000000000"
+    claude = seeded.folder / "home" / ".claude"
+    transcript = next(claude.glob(f"projects/*/{sid}.jsonl"))
+    for folder in (transcript.with_suffix(""), claude / "file-history" / sid, claude / "session-env" / sid):
+        folder.mkdir(parents=True)
+        (folder / "kept").write_text("x")
+    assert "Moved 1 session(s)" in seeded.walle("trash", sid, "--yes")
+    assert seeded.trashed() == [sid] * 3 + [f"{sid}.jsonl"]
+    assert len(list((seeded.folder / "trash").glob("*/*/kept"))) == 3
+
+
+def test_a_walle_command_needs_a_run_that_is_still_going(e2e, seeded):
+    subprocess.run(["tmux", "-S", str(seeded.folder / "e2e"), "kill-server"], check=True)
+    out = e2e("walle", "list")
+    assert out.returncode == 1 and "the run has ended" in out.stderr and not out.stdout
+
+
+def test_the_runs_trash_refuses_what_is_outside_the_run(seeded, tmp_path):
+    (tmp_path / "mine").write_text("x")
+    inside = seeded.folder / "agents.json"
+    out = subprocess.run([seeded.folder / "bin" / "trash", inside, tmp_path / "mine"], capture_output=True, text=True)
+    assert out.returncode != 0 and "outside the run" in out.stderr
+    assert (tmp_path / "mine").exists() and inside.exists() and seeded.trashed() == []

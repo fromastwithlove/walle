@@ -943,6 +943,13 @@ to stop writing the state log (see
 to stop writing the token log (see
 .Sx FILES ) ;
 what it has stays.
+.It Ev WALLE_TRASH
+The command that moves files and folders to the Trash, with its arguments if it
+takes any; walle adds the paths, of which several can end in the same name.
+Default:
+.Ql /usr/bin/trash .
+It has to fail when it can't move one, as walle then says why.
+Finder can bring back only what the command puts in its Trash.
 .It Ev XDG_STATE_HOME
 Where the state and token logs go,
 .Pa ~/.local/state
