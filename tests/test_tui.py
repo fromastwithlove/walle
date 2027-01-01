@@ -587,7 +587,7 @@ def workspace(press, monkeypatch):
     """The list in a made-up workspace, whose worker looks at the panes without a pause. Loads fail while failing is
     set; looks counts the looks, loads the loads, and panes is what a look finds."""
     class Workspace:
-        failing, looks, loads, panes = False, 0, 0, "%1"
+        failing, looks, loads, panes, prompts = False, 0, 0, "%1", {}
 
         def run(self, *steps):
             """Goes through steps, (wait, act): act runs once wait, a text on screen or a number of looks, is there, and
@@ -596,6 +596,13 @@ def workspace(press, monkeypatch):
             with pytest.raises(SystemExit):
                 press("")
             return self.screen
+
+        def after_a_look(self, key):
+            """key, pressed once the worker has handed over a look but the list hasn't drawn since."""
+            seen = self.looks
+            while self.looks < seen + 2 and time.time() < deadline:
+                time.sleep(0.001)
+            return key
 
     w, listed, deadline = Workspace(), tui.all_sessions, time.time() + 20
 
@@ -607,7 +614,7 @@ def workspace(press, monkeypatch):
 
     def look():
         w.looks += 1
-        return w.panes, {}, {}, {}, None, ""
+        return w.panes, {}, {}, w.prompts, None, ""
 
     def get_wch(screen):
         if time.time() > deadline:
@@ -644,6 +651,13 @@ def workspace(press, monkeypatch):
     # A worker's last look would otherwise find the next test's panes.
     for t in threads:
         t.join(10)
+
+
+def test_looks_that_find_nothing_new_draw_nothing(workspace, monkeypatch):
+    draws = []
+    monkeypatch.setattr(Screen, "refresh", lambda self: draws.append(workspace.looks))
+    workspace.run(("Bug one", lambda: None), (5, draws.clear), (50, lambda: None))
+    assert len(draws) < 10
 
 
 FAILED = "Something went wrong; details in errors.log"
@@ -762,10 +776,16 @@ def test_a_y_for_another_question_does_not_remove_the_worktree(removal, monkeypa
 
 
 @pytest.mark.parametrize("key", ["n", "N", "\x1b"])
-def test_n_and_esc_keep_the_worktree(removal, key):
+def test_n_and_esc_keep_the_worktree(removal, workspace, key):
     removal.go.set()
-    screen = removal.run(("Remove GH-3: folder? y/n", key), ("Kept it.", None))
+    screen = removal.run(("Remove GH-3: folder? y/n", lambda: workspace.after_a_look(key)), ("Kept it.", None))
     assert "Remove GH-3" not in screen and removal.removed == [] and removal.opened == []
+
+
+def test_n_opens_a_session_while_another_waits_for_your_ok(removal, workspace):
+    workspace.prompts = {"%1": (1, "")}
+    workspace.run(("GH-3", lambda: "G"), ("❯   ⑂ GH-3", lambda: workspace.after_a_look("n")), ("Started a new session", lambda: None))
+    assert removal.opened == ["GH-3"]
 
 
 @pytest.mark.parametrize("tmux", [True, False])

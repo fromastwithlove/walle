@@ -349,7 +349,7 @@ def tui():
     view = {"query": "", "typing": None, "marked": set(), "sel": 0, "top": 0, "msg": "", "all": [], "help": False,
             "tab": "sessions", "selrefs": {}, "issues": load_cache(), "teams": {}, "issue_roots": {}, "fetching": False,
             "issues_due": 0, "origins_due": 0, "folds": {},
-            "removal": None, "asked": False,  # the worktree on its way out, and whether its question is on screen
+            "removal": None, "question": False,  # the worktree on its way out, and whether its question is on screen
             "jumped": (None, None)}  # on the Issues tab: the row ! left selected, and where its round is
     palette = {}
     tmux_mode = in_tmux()
@@ -614,7 +614,7 @@ def tui():
 
     def confirm(stdscr, items, question):
         """Ask question and wait for its key, with a removal's own question out of sight; True on y."""
-        view["msg"], view["asked"] = question, False
+        view["msg"], view["question"] = question, False
         draw(stdscr, items)
         # Keys pressed while the list was busy mustn't answer the question.
         curses.flushinp()
@@ -890,7 +890,7 @@ def tui():
             view["msg_shown"], view["msg_at"] = view["msg"], time.time()
         job, line = view["removal"], ""
         if job and job["stage"] == "ask":
-            line = f"{job['plan']['summary']} y/n" if view["asked"] else ""
+            line = f"{job['plan']['summary']} y/n" if view["question"] else ""
         elif job:
             line = f"{SPINNER[int(time.time() * 4) % len(SPINNER)]} {'Checking' if job['stage'] == 'check' else 'Removing'} {job['name']}…"
             if job["stage"] == "check" and view["typing"] is None and not picking:
@@ -1328,9 +1328,9 @@ def tui():
                 if view.get("selref") in refs:
                     view["sel"] = refs.index(view["selref"])
                 view["sel"] = min(view["sel"], max(0, len(items) - 1))
-                asked, view["asked"] = view["asked"], check_removal()
+                asked, view["question"] = view["question"], check_removal()
                 draw(stdscr, items)
-                if view["asked"] and not asked:
+                if view["question"] and not asked:
                     # Keys pressed before the question showed mustn't answer it.
                     curses.flushinp()
                 drawn = view["gen"]
@@ -1390,7 +1390,7 @@ def tui():
                     return
                 view["sel"], view["top"] = (view["sel"], view["top"]) if ch in (curses.KEY_DOWN, curses.KEY_UP) else (0, 0)
                 return
-            if view["asked"] and ch in ("y", "Y", "n", "N", "\x1b"):
+            if view["question"] and ch in ("y", "Y", "n", "N", "\x1b"):
                 return answer_removal(ch)
             if ch == "\x1b" and view["removal"] and view["removal"]["stage"] == "check":
                 view["msg"], view["removal"] = f"Gave up on removing {view['removal']['name']}.", None
