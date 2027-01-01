@@ -2,7 +2,7 @@
 
 A tmux workspace for Claude Code, in plain Python (3.9+, no packages) with curses and its own tmux server (`tmux -L walle`).
 
-- `src/walle/`: `cli.py` (commands), `tui.py` (the sessions list), `popup.py` (the new-worktree form), `worktrees.py`, `workspace.py` (tmux), `sessions.py`, `theme.py`
+- `src/walle/`: `cli.py` (commands), `tui.py` (the sessions list), `popup.py` (the new-worktree form), `worktrees.py`, `workspace.py` (tmux), `sessions.py`, `theme.py`, `cells.py` (how wide text is: use its `width` and `cut` for what's drawn, not `len` and slices)
 - `src/walle/data/`: `tmux.conf`, the colour themes `dark.conf` / `light.conf` with `styles.conf`, `load.sh`, the manual `walle.1`
 - `./walle` runs this clone; `uv run pytest` runs the tests (they use a temporary HOME)
 

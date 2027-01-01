@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+from .cells import cut, skip, width
 from .common import WalleError
 from .issues import ISSUE_KEY, branch_type, github_titled, load_cache, titled, worktree_name
 from .sessions import SPINNER
@@ -421,7 +422,7 @@ class Form:
         def put(y, x, text, attr=0):
             if 0 <= y < h and x < w:
                 scr.addnstr(y0 + y, x0 + x, text, w - x, attr)
-            return x + len(text)
+            return x + width(text)
 
         def parts(y, x, pieces):
             for text, attr in pieces:
@@ -439,10 +440,11 @@ class Form:
             label(y, name, active or bool(lead) and self.at == "type" and not self.picking)
             x = put(y, COLUMN, lead, C["selected"] if self.at == "type" else C["muted"])
             room = max(1, w - x - 1)
-            shift = max(0, f.pos - room + 1) if active else 0
-            put(y, x, f.text[shift:shift + room], C["chosen"] if active else C["text"])
+            at = width(f.text[:f.pos])
+            shift = max(0, at + width(f.text[f.pos:f.pos + 1] or " ") - room) if active else 0
+            put(y, x, cut(skip(f.text, shift), room), C["chosen"] if active else C["text"])
             if active:
-                cursor = (y, x + f.pos - shift)
+                cursor = (y, x + at - shift)
 
         def choices(y, rows, at):
             """rows: [(text, note)], scrolled to keep the one at `at` in sight, down to the message's line."""
@@ -507,7 +509,7 @@ class Form:
         """The types on the line below the branch, from the first that leaves room for the one picked."""
         now = self.types.index(self.type()) if self.lead() else -1
         start = 0
-        while start < now and COLUMN + sum(len(t) + 4 for t in self.types[start:now + 1]) > w:
+        while start < now and COLUMN + sum(width(t) + 4 for t in self.types[start:now + 1]) > w:
             start += 1
         x = COLUMN - 2
         for i, t in enumerate(self.types[start:], start):
