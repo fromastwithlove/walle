@@ -66,4 +66,4 @@ Have someone try who doesn't know what you meant. Give a new agent (read-only, s
 3. **Missed way**: another way to the same behaviour that would keep the bug, with `file:line`.
 4. **No test**: a row that nothing could decide.
 
-Check each point in the code, and settle the real ones in the issue. It's ready when a new agent finds nothing real, and nothing is left under **Open**. Small issues need this too: nine that looked finished had ten guesses and nine missed ways, two of them bugs of their own.
+Check each point in the code, and settle the real ones in the issue. It's ready when nothing is left under **Open** and what a new agent finds is rare and does no harm: that goes under **Not part of this**. Two rounds are enough, as a new reader always finds something. Small issues need this too: nine that looked finished had ten guesses and nine missed ways, two of them bugs of their own.
