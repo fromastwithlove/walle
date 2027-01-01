@@ -73,7 +73,7 @@ session() {
     mkdir -p "$project"
     cat > "$project/$id.jsonl" <<END
 {"type": "user", "cwd": "$2", "timestamp": "$now", "message": {"content": "$1"}}
-{"type": "assistant", "cwd": "$2", "timestamp": "$now", "message": {"model": "claude-opus-5-5", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}], "usage": {"input_tokens": 42000}}}
+{"type": "assistant", "cwd": "$2", "timestamp": "$now", "message": {"id": "msg_$made", "model": "claude-opus-5-5", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}], "usage": {"input_tokens": 42000}}}
 END
     [ -n "${3-}" ] || return 0
     # On the outer server, so that it ends with it: a pid kept for `stop` could be another program's by then.

@@ -54,11 +54,11 @@ def test_the_workspace_stops_first_and_the_clone_goes_last(monkeypatch, machine,
     assert machine["trashed"] == [uninstall.CACHE, clone.resolve()]
 
 
-def test_the_state_log_is_listed_and_goes_to_the_trash_with_the_cache(machine, tmp_path):
+def test_the_logs_are_listed_and_go_to_the_trash_with_the_cache(machine, tmp_path):
     uninstall.CACHE.mkdir(parents=True)
     uninstall.STATE.mkdir(parents=True)
     p = uninstall.plan(repos=[], clone=tmp_path / "not-a-clone")
-    assert ("state log", f"{uninstall.STATE} to the Trash") in uninstall.describe(p)
+    assert ("logs", f"{uninstall.STATE} to the Trash") in uninstall.describe(p)
     done, failed = uninstall.remove(p)
     assert not failed
     assert machine["trashed"] == [uninstall.CACHE, uninstall.STATE]

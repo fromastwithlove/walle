@@ -329,7 +329,7 @@ lines in their
 the Linear key in the keychain,
 .Pa ~/.config/walle ,
 .Pa ~/.cache/walle
-and the state log
+and the state and token logs
 .Pq Pa ~/.local/state/walle ,
 every
 .Ql walle
@@ -938,8 +938,13 @@ after
 .Ql off
 to stop writing the state log (see
 .Sx FILES ) .
+.It Ev WALLE_TOKEN_LOG
+.Ql off
+to stop writing the token log (see
+.Sx FILES ) ;
+what it has stays.
 .It Ev XDG_STATE_HOME
-Where the state log goes,
+Where the state and token logs go,
 .Pa ~/.local/state
 when unset.
 .El
@@ -997,6 +1002,52 @@ At 5 MB the log moves to
 replacing the one there, so the two keep months of changes in at most 10 MB.
 It's readable only by you, never leaves this machine, and isn't the cache;
 .Ql WALLE_STATE_LOG=off
+turns it off.
+.It Pa ~/.local/state/walle/tokens.db
+The token log, beside the state log: what each of Claude's replies spent, kept
+after Claude Code deletes an old transcript or walle moves a session to the
+Trash.
+It's an SQLite database; its view
+.Ql tokens
+has a row for each reply:
+.Bl -tag -width Ds
+.It Ql session , cwd , branch , model
+Where the reply was written, and by which model.
+.It Ql speed
+.Ql fast
+in Claude's fast mode, which costs more, else
+.Ql standard ,
+or empty when the transcript doesn't say.
+.It Ql subagent
+1 for a subagent's reply, which counts towards its session.
+An advisor's tokens have a row of their own.
+.It Ql time
+Seconds since 1970, UTC.
+.It Ql input , cache_5m , cache_1h , cache_read , output
+The tokens: new input, cache writes for 5 minutes and for 1 hour, cache reads
+and output.
+.El
+.Pp
+The tokens per session, day and model:
+.Bd -literal -offset indent
+sqlite3 ~/.local/state/walle/tokens.db "
+  SELECT session, date(time, 'unixepoch', 'localtime') AS day,
+    model, count(*), sum(input), sum(cache_5m),
+    sum(cache_1h), sum(cache_read), sum(output)
+  FROM tokens GROUP BY session, day, model"
+.Ed
+.Pp
+It has no titles, prompts, replies or prices.
+Transcripts don't say which plan or account a reply used, so two on one machine
+are counted together.
+A reply that a fork of a session repeats counts once, for the session walle
+read first.
+The list reads the transcripts that changed when it starts and every 10
+minutes, and walle reads a session's once more before it goes to the Trash.
+What Claude Code deletes while the list isn't running is missed.
+At 50 MB, more than a million replies, the oldest tenth goes.
+It's readable only by you and never leaves this machine;
+.Ql WALLE_TOKEN_LOG=off
 turns it off.
 .El
 .Sh NOTES
