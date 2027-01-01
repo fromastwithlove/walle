@@ -62,7 +62,8 @@ walle runs all day beside Claude and heavy builds, so it has to be fast, light a
   - The title is a plain sentence about the outcome, with no prefix: walle builds the worktree name from it.
   - What to pick up next is the milestone: the next release's, named after its version (`0.2`), first, then `Later`. A new issue goes into one of them; `upstream` issues stay without.
   - An issue picked up from `Later` moves to the next release's milestone first, and one closed as not planned leaves its milestone.
-- `main` only takes pull requests. Once the user has OK'd opening one, see it through to the merge:
+- Issues, comments and pull requests on walle's GitHub need no OK from the user; the check for private data comes first, every time.
+- `main` only takes pull requests. Open one once the work is checked, and see it through to the merge:
   - Set it to auto-merge by rebase, so its commits land as they are; if its checks have already passed, merge it that way.
   - Watch its checks in the background until it's merged. When one fails, read its log, fix the cause on the same branch and push. Never skip or weaken a test or a check to get it through.
 - The tmux features walle uses need tmux 3.3; check `tmux -V` before using anything newer.
@@ -79,4 +80,4 @@ In this order:
 6. Check it end to end with `sh scripts/e2e start`, then `wait`, `keys` and `screen`: this clone's walle on a throwaway tmux server, never on the `walle` server in use. `start --seed` fills the list with a made-up session in each state and two worktrees; change a state in the run's `agents.json`.
    - Show the screen before and after the action, and check what it changed besides the screen: files, git, tmux options.
    - Try every way a user can get to the feature (each key, command and tab), or say which you skipped.
-7. Clean up with `sh scripts/e2e stop`, and remove anything else the work left: throwaway servers, temporary files. The worktree and its branch stay; the developer removes them, for example with ⌫ once walle shows them as merged.
+7. Clean up with `sh scripts/e2e stop`, and remove anything else the work left: throwaway servers, temporary files. Leave the worktree you're in, as removing it takes away the folder the session runs in. Another one can go once its pull request is merged, with `walle clean NAME --yes` from the main checkout. Never `git worktree remove --force`: `clean` refuses one with uncommitted changes or a session that may run there.
