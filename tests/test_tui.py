@@ -540,6 +540,26 @@ def test_delete_keeps_a_session_that_may_still_run(press, monkeypatch):
     assert ["/dog.jsonl"] in recorded
 
 
+def order_of_flush_and_question(monkeypatch):
+    """Fills with "flushed" and "shown" as the list drops keys and first shows a question."""
+    order = []
+
+    def refresh(self):
+        if "y/n" in self.text() and order[-1:] != ["shown"]:
+            order.append("shown")
+    monkeypatch.setattr(Screen, "refresh", refresh)
+    monkeypatch.setattr(curses, "flushinp", lambda: order.append("flushed"))
+    return order
+
+
+def test_a_key_pressed_as_soon_as_a_question_shows_answers_it(press, monkeypatch):
+    monkeypatch.setattr(tui, "move_to_trash", lambda todo: (len(todo), []))
+    order = order_of_flush_and_question(monkeypatch)
+    press("j\x7fy", without=("Ant",))
+    assert "Moved 1 session(s)" in press.shots[3]
+    assert order == ["flushed", "shown"]
+
+
 # ---------- two repos with one name ----------
 
 @pytest.fixture
@@ -776,6 +796,13 @@ def test_keys_pressed_before_the_question_do_not_answer_it(removal):
                          ("Remove GH-3: folder? y/n", None))
     assert "Remove GH-3: folder? y/n" in screen
     assert removal.flushed == 1 and removal.removed == []
+
+
+def test_a_key_pressed_as_soon_as_a_removals_question_shows_answers_it(removal, monkeypatch):
+    order = order_of_flush_and_question(monkeypatch)
+    removal.go.set()
+    removal.run(("Remove GH-3: folder? y/n", None))
+    assert order == ["flushed", "shown"]
 
 
 def test_the_question_waits_while_you_type_a_search_and_drops_the_keys_before_it_again(removal):
