@@ -1,0 +1,23 @@
+---
+name: work-on-issue
+description: The steps for building a walle issue, from reading it to the merged pull request. Use whenever you start on an issue, a bug fix or a feature in walle, also without an issue.
+---
+
+# Working on an issue
+
+In this order. The issue says what to build; these steps say how to get there safely.
+
+1. **Read the issue and its comments.** Build what it says, no more and no less. If something is open, missing or wrong, settle it first with the `write-issue` skill: say so on the issue, and ask before you do it differently. Don't choose quietly.
+2. **Research** best practices, unless the issue has them: the docs, changelogs and upstream issues of Claude Code, tmux and git, and mature tools that solve the same problem. Put what it changes into the issue, with the links.
+3. **Read** the code it touches, `docs/decisions/`, and the files in `.claude/rules/` whose `paths` match. They only load by themselves when you open a file with the Read tool, not through the shell.
+4. **Plan** the change, its tests, its docs (manual, README, `?` screen) and whether it needs a decision record: the path chosen and the options turned down, with their measurements where `speed.md` asks for them. Search for every caller of what you change, and go through the issue's "Every way there".
+5. **Write the tests first** and run them on the unchanged code. Each has to fail for the reason the issue gives; keep that output for the pull request. Then build until they pass, with one `uv run pytest` at the end.
+6. **Measure** the change against `main` where `speed.md` asks for it.
+7. **Have it reviewed** by the `reviewer` agent, on this session's model and never a smaller one. Give it the issue's text and `git diff`, not your plan or reasoning. Check each finding in the code, fix the real ones (with a test where one fits), and say which you dropped and why. After a fix that changes behaviour, have the new diff reviewed once more.
+8. **Check it end to end** with `sh scripts/e2e start`, then `wait`, `keys` and `screen`: this clone's walle on a throwaway tmux server, never on the `walle` server in use. `start --seed` fills the list with a made-up session in each state and two worktrees; change a state in the run's `agents.json`.
+   - Show the screen before and after the action, and check what it changed besides the screen: files, git, tmux options.
+   - Try every way a user can get to the feature (each key, command and tab), or say which you skipped.
+9. **Open the pull request** and see it through to the merge (`CLAUDE.md`). It says what each "Done when" row was checked with.
+10. **Clean up** with `sh scripts/e2e stop`, and remove anything else the work left: throwaway servers, temporary files. Leave the worktree you're in, as removing it takes away the folder the session runs in. Another one can go once its pull request is merged, with `walle clean NAME --yes` from the main checkout. Never `git worktree remove --force`: `clean` refuses one with uncommitted changes or a session that may run there.
+
+For a bug, also find out **why nothing caught it**, and change one thing so that the next one like it is caught: a test, a check in `tests/test_guidelines.py`, or a line in `.claude/rules/`, in that order of preference. Look for the same mistake elsewhere, and file what you find.
