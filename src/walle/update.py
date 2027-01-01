@@ -34,9 +34,25 @@ def version(clone=CLONE):
     return __version__
 
 
-def newest_release(clone):
-    tags = [t for t in git(clone, "tag", "--list", "v*").stdout.split() if RELEASE.match(t)]
+def origin_releases(clone):
+    """Release tags advertised by origin, or None when origin can't be read."""
+    r = git(clone, "ls-remote", "--tags", "--refs", "origin")
+    if r.returncode:
+        return None
+    tags = [line.split("refs/tags/", 1)[1] for line in r.stdout.splitlines() if "refs/tags/" in line]
+    return [t for t in tags if RELEASE.match(t)]
+
+
+def newest_of(tags):
     return max(tags, key=lambda t: tuple(int(n) for n in RELEASE.match(t).groups()), default=None)
+
+
+def newest_release(clone):
+    """Newest release tag announced by origin; local tags only when origin can't be read."""
+    tags = origin_releases(clone)
+    if tags is None:
+        tags = [t for t in git(clone, "tag", "--list", "v*").stdout.split() if RELEASE.match(t)]
+    return newest_of(tags)
 
 
 def has_local_work(clone):

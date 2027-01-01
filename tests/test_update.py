@@ -207,3 +207,37 @@ def test_update_on_a_branch_without_releases_doesnt_ask(tmp_path):
     ask, questions = asked(True)
     message, moved = update(clone, ask)
     assert not moved and not questions
+
+
+def test_update_ignores_a_higher_local_only_tag(clone):
+    clone, _ = clone
+    git(clone, "checkout", "-q", "-b", "local-only")
+    commit(clone, "notes.txt")
+    git(clone, "tag", "-a", "v9.0.0", "-m", "v9.0.0")
+    git(clone, "checkout", "-q", "v0.1.0")
+    message, moved = update(clone)
+    assert moved
+    assert "0.1.0 → 0.10.0" in message
+    assert version(clone) == "0.10.0"
+    assert git(clone, "tag", "--list", "v9.0.0") == "v9.0.0"
+
+
+def test_update_ignores_a_tag_removed_on_origin(clone):
+    clone, work = clone
+    git(work, "push", "-q", "origin", ":refs/tags/v0.10.0")
+    message, moved = update(clone)
+    assert moved
+    assert "0.1.0 → 0.9.0" in message
+    assert version(clone) == "0.9.0"
+
+
+def test_update_orders_origin_tags_numerically(clone):
+    clone, work = clone
+    git(clone, "checkout", "-q", "v0.9.0")
+    commit(work, "src/walle/__init__.py", '__version__ = "0.11.0"\n')
+    git(work, "tag", "-a", "v0.11.0", "-m", "v0.11.0")
+    git(work, "push", "-q", "--tags", "origin", "main")
+    message, moved = update(clone)
+    assert moved
+    assert "0.9.0 → 0.11.0" in message
+    assert version(clone) == "0.11.0"
