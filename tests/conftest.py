@@ -56,9 +56,9 @@ def e2e_run():
 
     def runner(folder):
         folder.mkdir(exist_ok=True)
-        env = {**os.environ, "E2E_STATE": str(folder / "state")}
 
         def run(*args):
+            env = {**os.environ, "E2E_STATE": str(folder / "state")}  # read here, so that a test can set the PATH
             return subprocess.run(["sh", str(script), *args], env=env, capture_output=True, text=True, timeout=60)
 
         run.state = folder / "state"
