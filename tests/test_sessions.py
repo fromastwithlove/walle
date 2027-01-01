@@ -606,3 +606,44 @@ def test_session_to_open_finds_none_without_sessions():
 ])
 def test_shown_since_counts_a_waiting_row_from_its_mark_else_from_the_transcript(mark, entered, ms):
     assert shown_since({"ref": "claude:a", "lastActivity": 50_000}, mark, entered) == ms
+
+
+# ---------- the command that moves files to the Trash ----------
+
+@pytest.fixture
+def files(tmp_path):
+    made = [tmp_path / "a session.jsonl", tmp_path / "a session"]
+    made[0].write_text("x")
+    made[1].mkdir()
+    return made
+
+
+def test_to_trash_runs_the_macos_trash_by_default(monkeypatch, files):
+    ran = []
+    monkeypatch.setattr(sessions.subprocess, "run", lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "", ""))
+    for setting in (None, "", "  "):
+        if setting is not None:
+            monkeypatch.setenv("WALLE_TRASH", setting)
+        sessions.to_trash(*files)
+    assert ran == [["/usr/bin/trash", *map(str, files)]] * 3
+
+
+def test_to_trash_runs_the_command_you_set_with_its_arguments(monkeypatch, files, tmp_path):
+    (tmp_path / "my bin").mkdir()
+    (tmp_path / "bin").mkdir()
+    command = tmp_path / "my bin" / "put"
+    command.write_text('#!/bin/sh\nto=$1; shift; mv -- "$@" "$to"\n')
+    command.chmod(0o755)
+    monkeypatch.setenv("WALLE_TRASH", f"'{command}' {tmp_path / 'bin'}")
+    sessions.to_trash(*files)
+    assert sorted(p.name for p in (tmp_path / "bin").iterdir()) == ["a session", "a session.jsonl"]
+
+
+@pytest.mark.parametrize("setting, why", [
+    ("/nowhere/trash", "/nowhere/trash"), ("sh -c 'echo no room >&2; exit 1'", "no room"), ("false", "trash failed"), ("'open", "WALLE_TRASH")])
+def test_a_failed_move_keeps_the_session_and_says_why(monkeypatch, files, setting, why):
+    monkeypatch.setenv("WALLE_TRASH", setting)
+    session = {"ref": "claude:1", "id": A, "isCurrent": False, "isLive": False, "status": None, "paths": [str(p) for p in files]}
+    done, errors = sessions.move_to_trash([session])
+    assert done == 0 and len(errors) == 1 and errors[0].startswith("error claude:1: ") and why in errors[0]
+    assert all(p.exists() for p in files)

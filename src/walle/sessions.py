@@ -539,6 +539,23 @@ def trash(sessions, yes=False):
     return done
 
 
+def to_trash(*paths):
+    """Move files and folders to the Trash, with the command in WALLE_TRASH if it's set."""
+    import shlex
+    if not paths:
+        return
+    try:
+        command = shlex.split(os.environ.get("WALLE_TRASH", "")) or ["/usr/bin/trash"]
+    except ValueError as e:
+        raise WalleError(f"WALLE_TRASH: {e}")
+    try:
+        r = subprocess.run([*command, *map(str, paths)], capture_output=True, text=True)
+    except OSError as e:
+        raise WalleError(str(e))
+    if r.returncode:
+        raise WalleError((r.stderr or r.stdout).strip()[:200] or "trash failed")
+
+
 def move_to_trash(todo):
     """Trash the sessions that why_kept() lets go; returns (count, error lines)."""
     from .tokenlog import record
@@ -556,12 +573,11 @@ def move_to_trash(todo):
             if r.returncode != 0:
                 errors.append(f"kept {s['ref']}: claude rm refused: {(r.stderr or r.stdout).strip()}")
                 continue
-        paths = [p for p in s["paths"] if os.path.exists(p)]
-        r = subprocess.run(["/usr/bin/trash", *paths], capture_output=True, text=True)
-        if r.returncode == 0:
+        try:
+            to_trash(*(p for p in s["paths"] if os.path.exists(p)))
             done += 1
-        else:
-            errors.append(f"error {s['ref']}: {(r.stderr or r.stdout).strip()[:200]}")
+        except WalleError as e:
+            errors.append(f"error {s['ref']}: {e}")
     return done, errors + unlogged  # last, as the list shows only the first
 
 

@@ -4,12 +4,11 @@ other repos and your Claude sessions stay."""
 import os
 import shlex
 import shutil
-import subprocess
 from pathlib import Path
 
 from .common import HOME, WalleError
 from .issues import LINEAR_KEY, known_repos, run
-from .sessions import all_sessions
+from .sessions import all_sessions, to_trash
 from .statelog import STATE
 from .update import CLONE, is_clone
 from .workspace import describe_panes, in_tmux, tmux, workspace_panes
@@ -29,12 +28,6 @@ def inside(path, folder):
 def short(path):
     p, home = str(path), str(HOME)
     return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
-
-
-def to_trash(path):
-    r = subprocess.run(["/usr/bin/trash", str(path)], capture_output=True, text=True)
-    if r.returncode:
-        raise WalleError((r.stderr or r.stdout).strip()[:200] or "trash failed")
 
 
 def has_key():
@@ -272,7 +265,7 @@ def cmd_uninstall(yes):
             print("Removed: " + ", ".join(done) + ".")
         for f in failed:
             print(f"Couldn't remove {f}")
-        if any("to the Trash" in d for d in done):
+        if any("to the Trash" in d for d in done) and not os.environ.get("WALLE_TRASH"):
             print("Finder can put anything back from the Trash.")
     else:
         print("walle left nothing on this machine.")

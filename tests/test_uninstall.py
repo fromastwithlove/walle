@@ -155,6 +155,18 @@ def test_one_failure_doesnt_stop_the_rest(monkeypatch, machine, tmp_path):
     assert machine["trashed"] == [uninstall.CACHE]
 
 
+@pytest.mark.parametrize("command", [None, "gio trash"])
+def test_finder_is_named_only_for_its_own_trash(monkeypatch, capsys, tmp_path, command):
+    if command:
+        monkeypatch.setenv("WALLE_TRASH", command)
+    uninstall.CACHE.mkdir(parents=True)
+    plan = uninstall.plan(repos=[], clone=tmp_path / "nowhere")
+    monkeypatch.setattr(uninstall, "plan", lambda: plan)
+    monkeypatch.setattr(uninstall, "in_tmux", lambda: False)
+    uninstall.cmd_uninstall(yes=True)
+    assert ("Finder" in capsys.readouterr().out) == (command is None)
+
+
 def test_a_package_says_how_to_remove_walle_itself():
     assert "brew uninstall walle" in uninstall.package_note(Path("/opt/homebrew/Cellar/walle/0.3.0/libexec/walle/uninstall.py"))
     assert "the way you installed it" in uninstall.package_note(Path("/usr/lib/python3/site-packages/walle/uninstall.py"))
