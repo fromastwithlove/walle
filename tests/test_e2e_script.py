@@ -196,6 +196,26 @@ def test_a_sessions_folders_of_the_same_name_all_go_to_the_runs_trash(seeded):
     assert len(list((seeded.folder / "trash").glob("*/*/kept"))) == 3
 
 
+def test_a_run_keeps_away_from_the_keychain_the_browser_and_terminal(e2e, tmp_path, monkeypatch):
+    # Later on the PATH than the run's own, so a run without them gets here and not to the real ones.
+    real = tmp_path / "real"
+    real.mkdir()
+    for name in ("security", "open", "osascript"):
+        (real / name).write_text(f'#!/bin/sh\ntouch "{tmp_path}/reached-$(basename "$0")"\n')
+        (real / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{real}:{os.environ['PATH']}")
+    seeded = Seeded(e2e)
+    seeded.walle("issues")
+    assert not (tmp_path / "reached-security").exists()
+    seeded.walle("resume", "00000004")
+    seeded.walle("uninstall", "--yes")
+    assert sorted(p.name for p in tmp_path.glob("reached-*")) == []
+    asked = (seeded.folder / "asked").read_text()
+    assert "security find-generic-password" in asked and "delete-generic-password" not in asked
+    assert "osascript -e" in asked and "claude --resume 00000004" in asked
+    assert shutil.which("open", path=seeded.folder / "bin")
+
+
 def test_a_walle_command_needs_a_run_that_is_still_going(e2e, seeded):
     subprocess.run(["tmux", "-S", str(seeded.folder / "e2e"), "kill-server"], check=True)
     out = e2e("walle", "list")

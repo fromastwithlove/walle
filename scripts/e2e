@@ -17,6 +17,8 @@
 # or "input needed"), then `keys r` shows it. Any other `claude` ends at once, so opening a session shows nothing.
 # What walle moves to the Trash goes to the trash folder in that folder, not to your Trash.
 # Copies go to the file clipboard in that folder, not to your clipboard.
+# Your keychain, browser and Terminal stay out of it: what walle asks security, open and osascript for only goes to the
+# file asked in that folder, and the keychain has nothing. Not so in a shell you open there, where macOS puts its own first.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 state=${E2E_STATE:-$(git -C "$root" rev-parse --absolute-git-dir)/walle-e2e}
@@ -173,7 +175,15 @@ for path; do
     to=$(mktemp -d "$run/trash/XXXXXX") && mv -- "$path" "$to" || exit 1
 done
 END
-    chmod 755 "$dir/bin/claude" "$dir/bin/trash"
+    for name in security open osascript; do
+        cat > "$dir/bin/$name" <<'END'
+#!/bin/sh
+name=$(basename "$0")
+printf '%s\n' "$name $*" >> "$(dirname "$0")/../asked"
+[ "$name" != security ] || exit 44
+END
+    done
+    chmod 755 "$dir"/bin/*
     mkdir -p "$dir/home/.config/walle"
     printf 'set -s copy-command "cat > %s/clipboard"\nset -gF @walle_clipboard "#{copy-command}"\n' "'$dir'" \
         > "$dir/home/.config/walle/tmux.conf"
@@ -206,5 +216,5 @@ case ${1-} in
     tmux) shift; use; inner "$@" ;;
     walle) shift; use; walle "$@" ;;
     stop) stop ;;
-    *) sed -n '3,19s/^# \{0,1\}//p' "$0"; exit 2 ;;
+    *) sed -n '3,21s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
