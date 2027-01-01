@@ -67,7 +67,7 @@ jobs:
       ref: ${{ needs.bump.outputs.sha }}
 
   # Beside the tests, as macOS runners can take minutes to start. Its table goes into the notes; without one, or when it
-  # takes too long, the release goes on: see docs/decisions/0023.
+  # takes too long, the release goes on: see docs/decisions/0024.
   bench:
     needs: bump
     runs-on: macos-latest
