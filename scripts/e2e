@@ -38,6 +38,17 @@ use() {
     enter
 }
 
+# Until these processes have ended, 5 s at most.
+ended() {
+    tries=100
+    for pid; do
+        while kill -0 "$pid" 2>/dev/null && [ "$tries" -gt 0 ]; do
+            sleep 0.05
+            tries=$((tries - 1))
+        done
+    done
+}
+
 stop() {
     [ -f "$state" ] || return 0
     dir=$(cat "$state")
@@ -46,9 +57,14 @@ stop() {
         *) echo "e2e: $state doesn't name a walle-e2e folder" >&2; return 1 ;;
     esac
     if [ -d "$dir" ]; then
-        inner kill-server 2>/dev/null
-        outer kill-server 2>/dev/null
-        rm -rf "$dir"
+        # The outer one first: a walle still starting there would start the inner one again. What ran in them can write
+        # in the folder until it has ended, which makes rm fail or brings the folder back.
+        for server in outer inner; do
+            pids=$($server list-panes -a -F '#{pane_pid}' 2>/dev/null)
+            $server kill-server 2>/dev/null
+            ended $pids
+        done
+        rm -rf "$dir" || return 1
     fi
     rm -f "$state"
 }
