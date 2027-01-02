@@ -16,4 +16,4 @@ Go through these one by one:
 6. **The tests.** Would each one for changed behaviour fail if the change were taken out, and does each one for what stays the same pass without it too? Do they only check what the author had in mind?
 7. **Hot paths and docs.** Extra processes, reads or imports where `speed.md` says it matters. Is the manual still true?
 
-Report each finding with `file:line`, what you do or what happens, and what then goes wrong. Say whether you ran it or only read it. Leave out style, naming, and cases that can't happen. Finding nothing is a fine result: say what you checked. A long list of doubts helps nobody.
+Report each finding with `file:line`, what you do or what happens, and what then goes wrong. Say whether you ran it or only read it. Leave out style, naming, cases that can't happen, and what's in `docs/known-limits.md`. Say so when a finding takes an unusual state or two things within the same moment: it's then noted there, not fixed. Finding nothing is a fine result: say what you checked. A long list of doubts helps nobody.
