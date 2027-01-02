@@ -59,6 +59,17 @@ def test_clean_keeps_a_detached_worktree_that_gets_a_commit_while_it_asks(repo, 
     assert (wt / "work.txt").exists()
 
 
+@pytest.mark.parametrize("yes", [True, False])
+def test_clean_keeps_a_worktree_in_the_middle_of_a_rebase(repo, clean, monkeypatch, yes):
+    wt = repo / ".worktrees" / "APP-123"
+    git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    commit(wt, "work.txt")
+    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", "echo break >")
+    git(wt, "rebase", "-q", "-i", "HEAD~")
+    assert clean(yes) == "walle: APP-123 is in the middle of a rebase; finish or abort it first."
+    assert wt.exists()
+
+
 def test_the_list_opens_what_you_pick(monkeypatch):
     started = []
     monkeypatch.setattr("sys.stdout.isatty", lambda: True, raising=False)

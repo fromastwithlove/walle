@@ -989,6 +989,20 @@ def test_the_list_says_in_full_on_a_narrow_screen_that_a_detached_worktrees_comm
     assert (real_removal.folder / "work.txt").exists()
 
 
+def test_the_list_keeps_a_worktree_in_the_middle_of_a_rebase(real_removal, workspace, monkeypatch):
+    real_removal.add("--detach", "main")
+    workspace.columns = 36
+    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", "echo break >")
+
+    def rebase():
+        commit(real_removal.folder, "work.txt")
+        git(real_removal.folder, "rebase", "-q", "-i", "HEAD~")
+    for steps in ([("Remove GH-3: folder? y/n", rebase), ("Remove GH-3: folder? y/n", "y")], []):
+        real_removal.run(*steps, ("abort it first.", None))
+        assert "GH-3 is in the middle of a rebase; finish or abort it first." in " ".join(workspace.screen.split())
+    assert real_removal.folder.exists()
+
+
 @pytest.mark.parametrize("add, says", [(("-b", "detached-fix", "main"), True), (("--detach", "main"), False)])
 def test_only_a_branch_shows_as_not_pushed_yet_also_one_called_detached_fix(real_removal, monkeypatch, add, says):
     real_removal.add(*add)
