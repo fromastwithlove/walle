@@ -42,6 +42,23 @@ def test_clean_keeps_an_unmerged_branch_a_tag_shares_its_name_with(repo, clean, 
     assert git(repo, "for-each-ref", "refs/heads/v1") and not wt.exists()
 
 
+@pytest.mark.parametrize("yes", [True, False])
+def test_clean_keeps_a_detached_worktree_with_a_commit_no_branch_has(repo, clean, yes):
+    wt = repo / ".worktrees" / "APP-123"
+    git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    commit(wt, "work.txt")
+    assert clean(yes) == "walle: APP-123 has a commit that no branch has; make one there first: git switch -c NAME"
+    assert (wt / "work.txt").exists()
+
+
+def test_clean_keeps_a_detached_worktree_that_gets_a_commit_while_it_asks(repo, clean):
+    wt = repo / ".worktrees" / "APP-123"
+    git(repo, "worktree", "add", "-q", "--detach", str(wt))
+    said = clean(False, lambda: commit(wt, "work.txt") or "y")
+    assert said.splitlines()[-1] == "walle: APP-123 has a commit that no branch has; make one there first: git switch -c NAME"
+    assert (wt / "work.txt").exists()
+
+
 def test_the_list_opens_what_you_pick(monkeypatch):
     started = []
     monkeypatch.setattr("sys.stdout.isatty", lambda: True, raising=False)

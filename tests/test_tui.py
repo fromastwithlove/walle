@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import commit, git
-from walle import tui
+from walle import tui, worktrees
 from walle.cells import width
 from walle.common import WalleError
 from walle.tui import (
@@ -65,7 +65,7 @@ def test_ends_role_turns_orange_from_3_days_and_red_on_the_last_day(monkeypatch,
     assert ends_role((1_000_000 + left) * 1000) == role
 
 
-CLEAN = {"branch": "GH-5", "gone": False, "conflicts": 0, "staged": 0, "modified": 0, "deleted": 0, "untracked": 0}
+CLEAN = {"branch": "GH-5", "detached": False, "gone": False, "conflicts": 0, "staged": 0, "modified": 0, "deleted": 0, "untracked": 0}
 DONE = {"word": "done", "at": (1_000_000 - 2 * 86400) * 1000}
 
 
@@ -90,6 +90,8 @@ def test_worktree_badges_say_done_unless_merged_says_more(git, done, badges):
     (DONE, {**CLEAN, "untracked": 1}, False, "GH-5 done 2d ago"),
     (DONE, CLEAN, True, "GH-5 done 2d ago"),
     (DONE, None, False, "GH-5 done 2d ago"),
+    (DONE, {**CLEAN, "branch": "detached at 1a2b3c4", "detached": True}, False, "GH-5 done 2d ago"),
+    (DONE, {**CLEAN, "branch": "detached-fix"}, False, "GH-5 done 2d ago  ⌫ removes the worktree"),
 ])
 def test_done_line_offers_to_remove_the_worktree_only_when_clean_would(monkeypatch, done, git, live, line):
     monkeypatch.setattr("walle.common.time.time", lambda: 1_000_000)
@@ -611,14 +613,14 @@ def workspace(press, monkeypatch):
     """The list in a made-up workspace, whose worker looks at the panes without a pause. Loads fail while failing is
     set; looks counts the looks, loads the loads, and panes is what a look finds."""
     class Workspace:
-        failing, looks, loads, panes, prompts = False, 0, 0, "%1", {}
+        failing, looks, loads, panes, prompts, columns = False, 0, 0, "%1", {}, 160
 
         def run(self, *steps):
             """Goes through steps, (wait, act): act runs once wait, a text on screen or a number of looks, is there, and
             may return a key to press. Returns the screen at the end."""
             self.steps, self.since = list(steps), self.looks
             with pytest.raises(SystemExit):
-                press("")
+                press("", columns=self.columns)
             return self.screen
 
         def after_a_look(self, key):
@@ -971,6 +973,28 @@ def test_the_list_keeps_an_unmerged_branch_a_tag_shares_its_name_with(real_remov
     git(repo, "tag", "v1", "main")
     real_removal.run(("Remove GH-3: folder, branch kept (not merged)? y/n", "y"), ("Removed GH-3, branch v1 kept.", None))
     assert git(repo, "for-each-ref", "refs/heads/v1") and not real_removal.folder.exists()
+
+
+def test_the_list_says_in_full_on_a_narrow_screen_that_a_detached_worktrees_commit_is_nowhere_else(real_removal, workspace, repo):
+    real_removal.add("--detach", "main")
+    workspace.columns = 36
+    refusal = "GH-3 has a commit that no branch has; make one there first: git switch -c NAME"
+    said = lambda screen: refusal in " ".join(screen.split())
+    # It's there in time: the message goes with the next key.
+    real_removal.run(("Remove GH-3: folder? y/n", lambda: commit(real_removal.folder, "work.txt")), ("Remove GH-3: folder? y/n", "y"),
+                     ("switch -c NAME", None))
+    assert said(workspace.screen)
+    real_removal.run(("switch -c NAME", None))
+    assert said(workspace.screen)
+    assert (real_removal.folder / "work.txt").exists()
+
+
+@pytest.mark.parametrize("add, says", [(("-b", "detached-fix", "main"), True), (("--detach", "main"), False)])
+def test_only_a_branch_shows_as_not_pushed_yet_also_one_called_detached_fix(real_removal, monkeypatch, add, says):
+    real_removal.add(*add)
+    monkeypatch.setattr(tui, "git_state", worktrees.git_state)
+    screen = real_removal.run(("Remove GH-3", "n"), ("⎇ detached", None))
+    assert ("not pushed yet" in screen) == says
 
 
 @pytest.fixture

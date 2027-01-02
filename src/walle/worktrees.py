@@ -522,6 +522,28 @@ def ended_sessions(wt, sessions):
     return mine
 
 
+def clean_state(wt):
+    """git_state of the worktree at wt, or WalleError when it can't be read or something there isn't committed."""
+    name, g = Path(wt).name, git_state(wt, timeout=60)
+    if g is None:
+        raise WalleError(f"Couldn't read git status in {name}.")
+    dirty = [f"{g[k]} {k}" for k in ("conflicts", "staged", "modified", "deleted", "untracked") if g[k]]
+    if dirty:
+        raise WalleError(f"{name} has uncommitted changes ({', '.join(dirty)}); commit or stash them first.")
+    return g
+
+
+def keep_lone_commit(wt, commit):
+    """WalleError unless a branch, a tag or a remote branch has commit, the last one of the detached worktree at wt."""
+    name, how = Path(wt).name, "make one there first: git switch -c NAME"
+    try:
+        alone = ask_git(wt, "rev-list", "-1", commit, "--not", "--branches", "--tags", "--remotes")
+    except CantTell:
+        raise WalleError(f"Couldn't tell whether a branch has the last commit of {name}; {how}")
+    if alone:
+        raise WalleError(f"{name} has a commit that no branch has; {how}")
+
+
 def cleanup_plan(folder, sessions, run=git):
     """What removing the worktree at folder takes, or WalleError saying why it can't go. It fetches through run."""
     if not folder or not os.path.isdir(folder):
@@ -535,13 +557,10 @@ def cleanup_plan(folder, sessions, run=git):
     root = str(Path(common).parent)
     name = Path(wt).name
     mine = ended_sessions(wt, sessions)
-    g = git_state(wt, timeout=60)
-    if g is None:
-        raise WalleError(f"Couldn't read git status in {name}.")
-    dirty = [f"{g[k]} {k}" for k in ("conflicts", "staged", "modified", "deleted", "untracked") if g[k]]
-    if dirty:
-        raise WalleError(f"{name} has uncommitted changes ({', '.join(dirty)}); commit or stash them first.")
-    branch = None if g["branch"].startswith("detached") else g["branch"]
+    g = clean_state(wt)
+    branch = None if g["detached"] else g["branch"]
+    if not branch:
+        keep_lone_commit(wt, g["oid"])
     stale = bool(branch and g["upstream"]) and fetch_origin(root, run) is False
     delete, why = branch_fate(root, branch, g["oid"]) if branch else (False, None)
     if stale:
@@ -563,7 +582,13 @@ def cleanup_plan(folder, sessions, run=git):
 
 
 def do_cleanup(plan):
-    """Remove the worktree first (it's what can still refuse), then its caches, sessions and maybe its branch."""
+    """Remove the worktree first (it's what can still refuse), then its caches, sessions and maybe its branch. It may
+    have changed since the plan, so look again."""
+    g = clean_state(plan["wt"])
+    if plan["branch"] != (None if g["detached"] else g["branch"]):
+        raise WalleError(f"{plan['name']} changed since the check.")
+    if g["detached"]:
+        keep_lone_commit(plan["wt"], g["oid"])
     r = git(plan["root"], "worktree", "remove", plan["wt"])
     if r.returncode:
         raise WalleError("git worktree remove refused: " + (r.stderr or r.stdout).strip()[:200])
@@ -601,7 +626,7 @@ def git_state(cwd, timeout=5):
         return None
     if r.returncode != 0:
         return None
-    g = {"branch": "", "oid": "", "upstream": False, "ahead": 0, "behind": 0, "gone": False,
+    g = {"branch": "", "detached": False, "oid": "", "upstream": False, "ahead": 0, "behind": 0, "gone": False,
          "staged": 0, "modified": 0, "deleted": 0, "untracked": 0, "conflicts": 0}
     tracked = False
     for line in r.stdout.splitlines():
@@ -627,5 +652,6 @@ def git_state(cwd, timeout=5):
     # Git names the upstream but prints no ahead/behind once the remote branch is deleted (usually: merged).
     g["gone"] = g["upstream"] and not tracked
     if g["branch"] == "(detached)":
+        g["detached"] = True
         g["branch"] = f"detached at {g['oid'][:7]}" if g["oid"] not in ("", "(initial)") else "detached"
     return g

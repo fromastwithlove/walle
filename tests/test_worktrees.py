@@ -654,6 +654,116 @@ def test_the_checks_of_a_row_never_lock_the_index(repo):
     assert os.stat(git_dir).st_mtime == 1
 
 
+# ---------- cleaning a worktree without a branch ----------
+
+UNKEPT = "try has a commit that no branch has; make one there first: git switch -c NAME"
+
+
+@pytest.fixture
+def detached(repo):
+    """The worktree try, detached at main's commit."""
+    wt = repo / ".worktrees" / "try"
+    git(repo, "worktree", "add", "-q", "--detach", str(wt), "main")
+    return wt
+
+
+def refused(ask, *args):
+    with pytest.raises(WalleError) as e:
+        ask(*args)
+    return str(e.value)
+
+
+def test_clean_keeps_a_detached_worktree_whose_last_commit_is_nowhere_else(detached):
+    commit(detached, "work.txt")
+    assert refused(cleanup_plan, str(detached), []) == UNKEPT
+    assert (detached / "work.txt").exists()
+
+
+def test_a_reflog_a_stash_and_another_detached_worktree_do_not_keep_a_commit(repo, detached, tmp_path):
+    commit(detached, "work.txt")
+    work = git(detached, "rev-parse", "HEAD")
+    git(repo, "worktree", "add", "-q", "--detach", str(tmp_path / "twin"), work)
+    git(repo, "checkout", "-q", "--detach", work)
+    (repo / "README.md").write_text("later")
+    git(repo, "stash")
+    git(repo, "checkout", "-q", "main")
+    assert refused(cleanup_plan, str(detached), []) == UNKEPT
+
+
+@pytest.mark.parametrize("keep", [("branch", "kept"), ("tag", "v1"), ("tag", "-a", "-m", "v1", "v1"),
+                                  ("update-ref", "refs/remotes/github/kept", "HEAD"), ("branch", "kept", "HEAD~")])
+def test_clean_removes_a_detached_worktree_whose_last_commit_a_branch_or_tag_has(detached, keep):
+    commit(detached, "work.txt")
+    git(detached, *keep)
+    if "HEAD~" in keep:
+        git(detached, "checkout", "-q", "HEAD~")
+    plan = cleanup_plan(str(detached), [])
+    assert plan["summary"] == "Remove try: folder?"
+    assert do_cleanup(plan) == "Removed try."
+    assert not detached.exists()
+
+
+def test_nothing_is_fetched_for_a_detached_worktree(detached):
+    assert cleanup_plan(str(detached), [], lambda *args, **kw: pytest.fail("it fetched"))["branch"] is None
+
+
+def test_clean_looks_at_a_detached_worktrees_commit_again_before_it_goes(detached):
+    plan = cleanup_plan(str(detached), [])
+    commit(detached, "work.txt")
+    assert refused(do_cleanup, plan) == UNKEPT
+    assert (detached / "work.txt").exists()
+    git(detached, "branch", "kept")
+    assert do_cleanup(plan) == "Removed try."
+
+
+@pytest.mark.parametrize("before, after", [
+    (["--detach"], ["-c", "new"]), (["-c", "old"], ["--detach"]), (["-c", "old"], ["-c", "new"]),
+])
+@pytest.mark.parametrize("work", [True, False])
+def test_clean_keeps_a_worktree_that_is_on_another_branch_than_when_it_asked(repo, detached, before, after, work):
+    git(detached, "switch", "-q", *before)
+    plan = cleanup_plan(str(detached), [])
+    git(detached, "switch", "-q", *after)
+    if work:
+        commit(detached, "work.txt")
+    assert refused(do_cleanup, plan) == "try changed since the check."
+    assert detached.exists() and exists(repo, "refs/heads/old") == ("old" in before)
+
+
+@pytest.mark.parametrize("when", ["before walle asks", "while it asks"])
+def test_uncommitted_changes_are_refused_before_a_commit_no_branch_has(detached, when):
+    plan = when == "while it asks" and cleanup_plan(str(detached), [])
+    commit(detached, "work.txt")
+    (detached / "more.txt").write_text("x")
+    assert "has uncommitted changes (1 untracked)" in refused(*((do_cleanup, plan) if plan else (cleanup_plan, str(detached), [])))
+    assert (detached / "more.txt").exists()
+
+
+@pytest.mark.parametrize("when", ["before walle asks", "while it asks"])
+def test_clean_keeps_a_detached_worktree_when_git_cannot_tell(detached, monkeypatch, when):
+    plan, real = when == "while it asks" and cleanup_plan(str(detached), []), worktrees.git
+    monkeypatch.setattr(worktrees, "git", lambda cwd, *args, **kw: worktrees.subprocess.CompletedProcess(args, 128, "", "fatal: made up")
+                        if args[0] == "rev-list" else real(cwd, *args, **kw))
+    assert "ouldn't tell whether a branch has the last commit of try" in refused(*((do_cleanup, plan) if plan else (cleanup_plan, str(detached), [])))
+    assert detached.exists()
+
+
+def test_clean_keeps_a_worktree_it_cannot_read_again(detached, monkeypatch):
+    plan = cleanup_plan(str(detached), [])
+    monkeypatch.setattr(worktrees, "git_state", lambda cwd, timeout=5: None)
+    assert refused(do_cleanup, plan) == "Couldn't read git status in try."
+    assert detached.exists()
+
+
+def test_a_branch_whose_name_begins_with_detached_is_a_branch(repo):
+    wt = repo / ".worktrees" / "try"
+    git(repo, "worktree", "add", "-q", "-b", "detached-fix", str(wt))
+    commit(wt, "work.txt")
+    plan = cleanup_plan(str(wt), [])
+    assert plan["summary"] == "Remove try: folder, branch kept (not merged)?"
+    assert do_cleanup(plan) == "Removed try, branch detached-fix kept."
+
+
 # ---------- branches deleted on origin ----------
 
 def merge_on_the_host(repo, name, how):

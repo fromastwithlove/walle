@@ -245,7 +245,11 @@ It shows what it will remove and asks first, unless
 .Fl -yes .
 A branch that gets a commit after that stays.
 It refuses while a session runs there, or may run there, or anything is
-uncommitted.
+uncommitted, and when the worktree is on another branch by the time you answer.
+A worktree without a branch (a detached checkout) goes only if a branch, a tag
+or a remote branch has its last commit, as of the last fetch; otherwise make a
+branch there first, with
+.Ql git switch -c .
 .It Cm list
 Print all sessions, or with
 .Fl -project
@@ -878,7 +882,10 @@ on GitHub as not planned or a duplicate.
 .Ql ⌫ removes the worktree
 follows, unless
 .Cm clean
-would refuse because of uncommitted changes or a running session.
+would refuse because of uncommitted changes or a running session, or the
+worktree has no branch: then only
+.Cm clean
+itself finds out whether its last commit is kept elsewhere.
 When the branch is merged as well, the row keeps
 .Sq merged ,
 which also means the branch can go; next to
