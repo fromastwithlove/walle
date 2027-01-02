@@ -191,27 +191,46 @@ def has_origin(root):
     return "origin" in git(root, "remote", timeout=10).stdout.split()
 
 
+def origin_settings(root):
+    """origin's fetch settings that write under refs/remotes/origin/, with those that leave branches out; [] when none
+    writes there. The others can write, and with --prune delete, your own branches and tags."""
+    settings = git(root, "config", "--get-all", "remote.origin.fetch", timeout=10).stdout.splitlines()
+    own = [s for s in settings if s.partition(":")[2].startswith("refs/remotes/origin/")]
+    return own and own + [s for s in settings if s.startswith("^")]
+
+
 def fetch_origin(root, run=git):
-    """True when origin was fetched (through run: git or quiet_git), False when that failed, None without an origin."""
-    if not has_origin(root):
+    """True when origin was fetched (through run: git or quiet_git), False when that failed, None without an origin or
+    a setting for its refs."""
+    settings = origin_settings(root)
+    if not settings:
         return None
-    return run(root, "fetch", "-q", "--prune", "origin", timeout=60).returncode == 0
+    # Named even when they're all there is: without them, fetch.pruneTags deletes your own tags. A submodule would be
+    # pruned by its own settings.
+    if run(root, "fetch", "-q", "--prune", "--no-recurse-submodules", "--refmap=", "origin", *settings, timeout=60).returncode:
+        return False
+    # Git sets a missing origin/HEAD itself, but not when the settings are named.
+    if not default_branch(root) and git(root, "config", "remote.origin.followRemoteHEAD", timeout=10).stdout.strip() != "never":
+        run(root, "remote", "set-head", "origin", "--auto", timeout=60)
+    return True
 
 
 def prune_deleted(root):
     """Drop origin's refs of checked-out branches that were deleted there, once its default branch is fetched to see if
     they're merged; True when it dropped any. A dry run asks: it gets only those branches from the host (ls-remote gets
     all). The other refs stay, as moving them unseen would defeat `git push --force-with-lease`."""
-    refs = quiet_git(root, "for-each-ref", "--format=%(refname)%09%(symref)%09%(upstream)%09%(upstream:remotename)%09"
-                     "%(upstream:remoteref)%09%(worktreepath)", "refs/heads", "refs/remotes/origin").stdout
-    rows = [line.split("\t", 5) for line in refs.splitlines()]
-    default = next((target for ref, target, *_ in rows if ref == "refs/remotes/origin/HEAD"), "")
-    known = {ref for ref, *_ in rows} - {default}
-    branches = {there: upstream for _, _, upstream, remote, there, folder in rows
+    refs = quiet_git(root, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)%09%(upstream)%09"
+                     "%(upstream:remotename)%09%(upstream:remoteref)%09%(worktreepath)", "refs/heads", "refs/remotes/origin").stdout
+    rows = [line.split("\t", 6) for line in refs.splitlines()]
+    default = next((target for ref, _, target, *_ in rows if ref == "refs/remotes/origin/HEAD"), "")
+    known = {ref: commit for ref, commit, target, *_ in rows
+             if ref.startswith("refs/remotes/origin/") and not target and ref != default}
+    branches = {there: upstream for _, _, _, upstream, remote, there, folder in rows
                 if folder and remote == "origin" and upstream in known}
     if not default or not branches or git(root, "config", "--type=bool", "walle.checkOrigin", timeout=10).stdout.strip() == "false":
         return False
-    fetch = ("fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance")
+    fetch = ("fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance",
+             "--refmap=")
     dropped = False
     while branches:
         # Git names only the first one missing.
@@ -219,10 +238,10 @@ def prune_deleted(root):
         upstream = missing and branches.pop(missing[1], None)
         if not upstream:
             break
-        if not dropped and quiet_git(root, *fetch, "origin", default.replace("refs/remotes/origin/", "refs/heads/", 1),
-                                     timeout=300).returncode:
+        if not dropped and quiet_git(root, *fetch, *(f"--refmap={s}" for s in origin_settings(root)), "origin",
+                                     default.replace("refs/remotes/origin/", "refs/heads/", 1), timeout=300).returncode:
             break
-        dropped = git(root, "update-ref", "-d", upstream, timeout=10).returncode == 0 or dropped
+        dropped = git(root, "update-ref", "-d", upstream, known[upstream], timeout=10).returncode == 0 or dropped
     return dropped
 
 

@@ -493,6 +493,25 @@ def test_the_cursor_stays_when_the_fetch_ends(monkeypatch, repo):
     assert settle(form).branch.pos == 3
 
 
+def test_the_forms_fetch_keeps_your_own_branches_and_tags(repo):
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/mirror/*")
+    git(repo, "config", "fetch.pruneTags", "true")
+    git(repo, "branch", "mirror/mine")
+    git(repo, "tag", "mine")
+    before = git(repo, "for-each-ref")
+    assert opened(repo).fetch is True and git(repo, "for-each-ref") == before
+
+
+def test_the_form_says_nothing_when_no_setting_writes_origins_refs(repo):
+    git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/mirror/*")
+    git(repo, "branch", "mirror/mine")
+    git(repo, "remote", "set-url", "origin", str(repo.parent / "unreachable.git"))
+    before = git(repo, "for-each-ref")
+    form = opened(repo)
+    assert form.fetch is None and not any("fetch" in x for x in lines(form))
+    assert git(repo, "for-each-ref") == before
+
+
 def test_branches_that_cannot_be_read_are_said_and_do_not_hang_the_form(monkeypatch, repo):
     def broken(root):
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
