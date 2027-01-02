@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from conftest import git
+from conftest import commit, git
 from walle import tui
 from walle.cells import width
 from walle.common import WalleError
 from walle.tui import (
     HELP, HELP_COLUMN, LABEL, context_role, done_line, ends_role, flow, help_rows, status_look, worktree_badges
 )
-from walle.worktrees import cleanup_plan, quiet_git
+from walle.worktrees import cleanup_plan, do_cleanup, quiet_git
 
 
 @pytest.mark.parametrize("status, stage, look", [
@@ -952,6 +952,25 @@ def test_a_slow_fetch_does_not_hold_up_the_list_and_cannot_ask_for_a_password(re
     finally:
         go.touch()
     assert fetched == [quiet_git]
+
+
+@pytest.fixture
+def real_removal(removal, repo, monkeypatch, tmp_path):
+    """removal with the real check and removal, of repo's worktree GH-3, once add made it."""
+    removal.folder = repo / ".worktrees" / "GH-3"
+    removal.add = lambda *args: git(repo, "worktree", "add", "-q", *args[:-1], str(removal.folder), args[-1])
+    for name, value in {"listed_worktrees": lambda roots: {str(tmp_path): [("GH-3", str(removal.folder))]},
+                        "cleanup_plan": cleanup_plan, "do_cleanup": do_cleanup}.items():
+        monkeypatch.setattr(tui, name, value)
+    return removal
+
+
+def test_the_list_keeps_an_unmerged_branch_a_tag_shares_its_name_with(real_removal, repo):
+    real_removal.add("-b", "v1", "main")
+    commit(real_removal.folder, "work.txt")
+    git(repo, "tag", "v1", "main")
+    real_removal.run(("Remove GH-3: folder, branch kept (not merged)? y/n", "y"), ("Removed GH-3, branch v1 kept.", None))
+    assert git(repo, "for-each-ref", "refs/heads/v1") and not real_removal.folder.exists()
 
 
 @pytest.fixture

@@ -210,7 +210,7 @@ def fetch_origin(root, run=git):
     if run(root, "fetch", "-q", "--prune", "--no-recurse-submodules", "--refmap=", "origin", *settings, timeout=60).returncode:
         return False
     # Git sets a missing origin/HEAD itself, but not when the settings are named.
-    if not default_branch(root) and git(root, "config", "remote.origin.followRemoteHEAD", timeout=10).stdout.strip() != "never":
+    if base_of(root) == "HEAD" and git(root, "config", "remote.origin.followRemoteHEAD", timeout=10).stdout.strip() != "never":
         run(root, "remote", "set-head", "origin", "--auto", timeout=60)
     return True
 
@@ -401,40 +401,84 @@ def create_worktree(root, text, kind=None, branch=None):
     return folder, label, notes
 
 
+class CantTell(Exception):
+    """Git ended with an error, which is neither a yes nor a no."""
+
+
+def ask_git(root, *args, no=None):
+    """What git prints, or None when it ends with `no`, its exit status for that; CantTell on any other error."""
+    r = git(root, *args)
+    if r.returncode and r.returncode != no:
+        raise CantTell
+    return None if r.returncode else r.stdout.strip()
+
+
 def default_branch(root):
-    """origin's default branch, like 'origin/main', or '' when origin/HEAD isn't set."""
-    return git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+    """The full ref of origin's default branch, like refs/remotes/origin/main, or '' when origin/HEAD isn't set."""
+    return ask_git(root, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", no=1) or ""
 
 
-def squashed_into(root, branch, default):
-    """Whether merging branch into default would change nothing: its changes came in squashed or rebased."""
-    r = git(root, "merge-tree", "--write-tree", default, branch)
-    tree = git(root, "rev-parse", f"{default}^{{tree}}").stdout.strip()
-    return r.returncode == 0 and r.stdout.split("\n", 1)[0] == tree
+def contains(root, default, commit):
+    return ask_git(root, "merge-base", "--is-ancestor", commit, default, no=1) is not None
+
+
+def squashed_into(root, commit, default):
+    """Whether merging commit into default would change nothing: its changes came in squashed or rebased."""
+    r = git(root, "merge-tree", "--write-tree", default, commit)
+    # It ends with 1 for conflicts, but also for a name it can't read, and then prints no tree.
+    if r.returncode not in (0, 1) or not r.stdout.strip():
+        raise CantTell
+    return r.returncode == 0 and r.stdout.split("\n", 1)[0] == ask_git(root, "rev-parse", f"{default}^{{tree}}")
 
 
 def merged(root, branch):
-    """Whether branch's work is in origin's default branch: merged, squashed or rebased."""
-    default = default_branch(root)
-    return bool(default) and (git(root, "merge-base", "--is-ancestor", branch, default).returncode == 0
-                              or squashed_into(root, branch, default))
+    """Whether branch's work is in origin's default branch, merged, squashed or rebased; False when git can't tell."""
+    ref = f"refs/heads/{branch}"
+    try:
+        default = default_branch(root)
+        return bool(default) and (contains(root, default, ref) or squashed_into(root, ref, default))
+    except CantTell:
+        return False
 
 
-def branch_fate(root, branch):
-    """(delete, why) for `branch`: delete only when its work is on a remote, e.g. (True, "merged into origin/develop")."""
-    default = default_branch(root)
-    if default and git(root, "merge-base", "--is-ancestor", branch, default).returncode == 0:
-        return True, f"merged into {default}"
-    track = git(root, "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}").stdout.strip()
-    if track != "[gone]":
-        return False, "not merged"
-    # The remote branch is gone after a merge, but also after a PR closed unmerged: then this may be the only copy.
-    only_here = git(root, "rev-list", "--count", branch, "--not", "--remotes").stdout.strip()
-    if only_here == "0":
-        return True, "gone upstream, its commits are on a remote branch"
-    if default and squashed_into(root, branch, default):
-        return True, f"squashed or rebased into {default}"
-    return False, f"gone upstream, {only_here} commit(s) on no remote"
+def branch_fate(root, branch, commit):
+    """(delete, why) for `branch` at commit: delete only when its work is on a remote, e.g. (True, "merged into
+    origin/develop")."""
+    try:
+        default = default_branch(root)
+        shown = default and default.replace("refs/remotes/", "", 1)
+        if default and contains(root, default, commit):
+            return True, f"merged into {shown}"
+        if ask_git(root, "for-each-ref", "--format=%(upstream:track)", f"refs/heads/{branch}") != "[gone]":
+            return False, "not merged"
+        # The remote branch is gone after a merge, but also after a PR closed unmerged: then this may be the only copy.
+        only_here = ask_git(root, "rev-list", "--count", commit, "--not", "--remotes")
+        if only_here == "0":
+            return True, "gone upstream, its commits are on a remote branch"
+        if default and squashed_into(root, commit, default):
+            return True, f"squashed or rebased into {shown}"
+        return False, f"gone upstream, {only_here} commit(s) on no remote"
+    except CantTell:
+        return False, "couldn't tell whether it's merged"
+
+
+def delete_branch(root, branch, commit):
+    """Delete branch with its settings if it's still at commit; why it stays, or None. update-ref compares and deletes
+    in one step, which `git branch -D` can't, but it doesn't mind a branch that another worktree uses."""
+    ref = f"refs/heads/{branch}"
+    # A fetch into the branch is refused as `git branch -D` is, also for one being rebased or bisected. Your settings
+    # could forbid it, or have it write a commit graph in spite of --dry-run.
+    r = quiet_git(root, "-c", "protocol.file.allow=always", "-c", "fetch.writeCommitGraph=false", "fetch", "-q", "--dry-run", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
+                  "--no-auto-maintenance", ".", f"{ref}:{ref}")
+    if "checked out at" in r.stderr:
+        return "another worktree uses it"
+    if r.returncode == 0:
+        r = git(root, "update-ref", "--no-deref", "-d", ref, commit)
+    if r.returncode == 0:
+        git(root, "config", "--remove-section", f"branch.{branch}")
+        return None
+    now = git(root, "rev-parse", "-q", "--verify", ref).stdout.strip()
+    return "it changed since the check" if now != commit else r.stderr.strip()[:80]
 
 
 def xcode_derived_data_in(wt):
@@ -499,7 +543,7 @@ def cleanup_plan(folder, sessions, run=git):
         raise WalleError(f"{name} has uncommitted changes ({', '.join(dirty)}); commit or stash them first.")
     branch = None if g["branch"].startswith("detached") else g["branch"]
     stale = bool(branch and g["upstream"]) and fetch_origin(root, run) is False
-    delete, why = branch_fate(root, branch) if branch else (False, None)
+    delete, why = branch_fate(root, branch, g["oid"]) if branch else (False, None)
     if stale:
         why += " as of the last fetch; couldn't fetch origin"
     caches = xcode_derived_data_in(wt)
@@ -540,13 +584,8 @@ def do_cleanup(plan):
         if errors:
             done.append(errors[0])
     if plan["branch"]:
-        if plan["delete_branch"] and not git(plan["root"], "rev-parse", f"refs/heads/{plan['branch']}").stdout.startswith(plan["oid"]):
-            done.append(f"branch {plan['branch']} kept (it changed since the check)")
-        elif plan["delete_branch"]:
-            r = git(plan["root"], "branch", "-D", plan["branch"])
-            done.append(f"branch {plan['branch']} deleted" if r.returncode == 0 else f"branch {plan['branch']} kept ({r.stderr.strip()[:80]})")
-        else:
-            done.append(f"branch {plan['branch']} kept")
+        kept = plan["delete_branch"] and delete_branch(plan["root"], plan["branch"], plan["oid"])
+        done.append(f"branch {plan['branch']} " + (f"kept ({kept})" if kept else "deleted" if plan["delete_branch"] else "kept"))
     return ", ".join(done) + "."
 
 
@@ -569,7 +608,7 @@ def git_state(cwd, timeout=5):
         if line.startswith("# branch.head "):
             g["branch"] = line[14:]
         elif line.startswith("# branch.oid "):
-            g["oid"] = line[13:20]
+            g["oid"] = line[13:]
         elif line.startswith("# branch.upstream "):
             g["upstream"] = True
         elif line.startswith("# branch.ab "):
@@ -588,5 +627,5 @@ def git_state(cwd, timeout=5):
     # Git names the upstream but prints no ahead/behind once the remote branch is deleted (usually: merged).
     g["gone"] = g["upstream"] and not tracked
     if g["branch"] == "(detached)":
-        g["branch"] = f"detached at {g['oid']}" if g["oid"] not in ("", "(initial") else "detached"
+        g["branch"] = f"detached at {g['oid'][:7]}" if g["oid"] not in ("", "(initial)") else "detached"
     return g

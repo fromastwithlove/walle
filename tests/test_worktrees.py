@@ -422,6 +422,193 @@ def test_clean_keeps_a_squashed_branch_with_a_commit_made_after(repo):
     assert plan["summary"].endswith("branch kept (gone upstream, 2 commit(s) on no remote)?")
 
 
+def own_work(repo, name):
+    """A worktree with a branch whose one commit is nowhere else."""
+    wt, _, _ = create_worktree(str(repo), name)
+    commit(repo / ".worktrees" / name, f"{name}.txt")
+    return wt
+
+
+def exists(repo, ref):
+    return git(repo, "for-each-ref", ref) != ""
+
+
+def squashed_worktree(repo, name):
+    """A worktree whose branch was squashed into origin's main and then deleted there."""
+    wt = pushed_worktree(repo, name)
+    commit(repo, "other.txt")
+    git(repo, "merge", "-q", "--squash", f"refs/heads/feature/{name}")
+    git(repo, "commit", "-qm", "squash")
+    git(repo, "push", "-q", "origin", "refs/heads/main:refs/heads/main")
+    git(repo, "push", "-q", "origin", "--delete", f"refs/heads/feature/{name}")
+    return wt
+
+
+def test_clean_keeps_an_unmerged_branch_whose_name_a_merged_tag_has(repo):
+    wt = own_work(repo, "ABC-20")
+    git(repo, "tag", "feature/ABC-20", "main")
+    plan = cleanup_plan(wt, [])
+    assert plan["summary"].endswith("branch kept (not merged)?")
+    assert do_cleanup(plan) == "Removed ABC-20, branch feature/ABC-20 kept."
+    assert exists(repo, "refs/heads/feature/ABC-20")
+
+
+def test_clean_deletes_a_merged_branch_whose_name_an_unmerged_tag_has(repo):
+    wt, _, _ = create_worktree(str(repo), "ABC-21")
+    other = own_work(repo, "ABC-22")
+    git(other, "tag", "feature/ABC-21")
+    plan = cleanup_plan(wt, [])
+    assert plan["summary"].endswith("branch deleted (merged into origin/main)?")
+    assert do_cleanup(plan) == "Removed ABC-21, branch feature/ABC-21 deleted."
+    assert not exists(repo, "refs/heads/feature/ABC-21") and exists(repo, "refs/tags/feature/ABC-21")
+
+
+@pytest.mark.parametrize("kind", ["tag", "branch"])
+def test_clean_goes_by_the_remotes_main_when_a_tag_or_branch_is_called_origin_main(repo, kind):
+    mine, done = own_work(repo, "ABC-23"), pushed_worktree(repo, "ABC-24")
+    git(repo, "merge", "-q", "feature/ABC-24")
+    git(repo, "push", "-q", "origin", "main")
+    git(mine, kind, "origin/main")
+    assert cleanup_plan(mine, [])["summary"].endswith("branch kept (not merged)?")
+    plan = cleanup_plan(done, [])
+    assert plan["summary"].endswith("branch deleted (merged into origin/main)?")
+    do_cleanup(plan)
+    assert not exists(repo, "refs/heads/feature/ABC-24")
+
+
+def test_cleaning_names_every_ref_in_full_as_a_short_name_can_be_a_tags(repo, monkeypatch):
+    wt, real, asked = squashed_worktree(repo, "ABC-35"), worktrees.git, []
+    monkeypatch.setattr(worktrees, "git", lambda cwd, *args, **kw: asked.extend(args) or real(cwd, *args, **kw))
+    assert worktrees.merged(wt, "feature/ABC-35")
+    assert do_cleanup(cleanup_plan(wt, [])).endswith("branch feature/ABC-35 deleted.")
+    assert "refs/heads/feature/ABC-35" in asked
+    assert not {"feature/ABC-35", "origin/main", "origin/main^{tree}"} & set(asked)
+
+
+@pytest.mark.parametrize("moment", ["once the folder is gone", "right before the delete"])
+def test_clean_keeps_a_branch_that_gets_a_commit_while_it_removes(repo, monkeypatch, moment):
+    wt, _, _ = create_worktree(str(repo), "ABC-25")
+    other = own_work(repo, "ABC-26")
+    plan, real = cleanup_plan(wt, []), worktrees.git
+
+    def moving(cwd, *args, **kw):
+        removing, deleting = args[:2] == ("worktree", "remove"), "-D" in args or "-d" in args
+        r = real(cwd, *args, **kw) if removing else None
+        if removing if moment == "once the folder is gone" else deleting:
+            git(repo, "update-ref", "refs/heads/feature/ABC-25", git(other, "rev-parse", "HEAD"))
+        return r or real(cwd, *args, **kw)
+    monkeypatch.setattr(worktrees, "git", moving)
+    assert plan["delete_branch"]
+    assert do_cleanup(plan) == "Removed ABC-25, branch feature/ABC-25 kept (it changed since the check)."
+    assert git(repo, "rev-parse", "refs/heads/feature/ABC-25") == git(other, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("status", [128, 124])
+@pytest.mark.parametrize("command", ["symbolic-ref", "merge-base", "for-each-ref", "rev-list", "merge-tree", "rev-parse"])
+def test_clean_keeps_a_branch_and_the_row_says_gone_when_git_cannot_tell(repo, monkeypatch, command, status):
+    wt = squashed_worktree(repo, "ABC-27")
+    git(repo, "fetch", "-q", "--prune", "origin")
+    real = worktrees.git
+
+    def failing(cwd, *args, **kw):
+        # cleanup_plan asks rev-parse for the folders first.
+        if args[0] == command and "--git-dir" not in args:
+            return worktrees.subprocess.CompletedProcess(args, status, "", "fatal: made up")
+        return real(cwd, *args, **kw)
+    assert worktrees.merged(wt, "feature/ABC-27") and cleanup_plan(wt, [])["delete_branch"]
+    monkeypatch.setattr(worktrees, "git", failing)
+    plan = cleanup_plan(wt, [])
+    assert plan["summary"].endswith("branch kept (couldn't tell whether it's merged)?")
+    assert not plan["delete_branch"]
+    if command not in ("for-each-ref", "rev-list"):  # the row doesn't ask these
+        assert not worktrees.merged(wt, "feature/ABC-27")
+
+
+def test_clean_keeps_a_branch_gone_upstream_when_origin_head_leads_nowhere(repo):
+    wt = pushed_worktree(repo, "ABC-28")
+    git(repo, "push", "-q", "origin", "feature/ABC-28:feature/stack")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-28")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/nowhere")
+    assert cleanup_plan(wt, [])["summary"].endswith("branch kept (couldn't tell whether it's merged)?")
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_cleaning_deletes_the_branch_of_a_row_that_shows_merged(repo, merged):
+    wt = (squashed_worktree if merged else pushed_worktree)(repo, "ABC-29")
+    other = own_work(repo, "ABC-30")
+    git(repo, "tag", "feature/ABC-29", git(other, "rev-parse", "HEAD") if merged else "main")
+    if not merged:
+        git(repo, "push", "-q", "origin", "--delete", "refs/heads/feature/ABC-29")
+    git(repo, "fetch", "-q", "--prune", "origin")
+    assert worktrees.git_state(wt)["gone"]
+    assert worktrees.merged(wt, "feature/ABC-29") == merged
+    plan = cleanup_plan(wt, [])
+    do_cleanup(plan)
+    assert plan["delete_branch"] == merged == (not exists(repo, "refs/heads/feature/ABC-29"))
+
+
+def test_clean_deletes_a_branch_whose_commits_cancel_each_other_out(repo):
+    wt = pushed_worktree(repo, "ABC-31")
+    git(wt, "revert", "--no-edit", "HEAD")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-31")
+    assert cleanup_plan(wt, [])["summary"].endswith("branch deleted (squashed or rebased into origin/main)?")
+
+
+@pytest.mark.parametrize("elsewhere, fate", [(True, "deleted (gone upstream, its commits are on a remote branch)"),
+                                             (False, "kept (gone upstream, 1 commit(s) on no remote)")])
+def test_clean_decides_without_origin_head_by_the_remote_branches(repo, elsewhere, fate):
+    wt = pushed_worktree(repo, "ABC-32")
+    if elsewhere:
+        git(repo, "push", "-q", "origin", "feature/ABC-32:feature/stack")
+    git(repo, "push", "-q", "origin", "--delete", "feature/ABC-32")
+    git(repo, "fetch", "-q", "--prune", "origin")
+    git(repo, "remote", "set-head", "origin", "--delete")
+    # A fetch sets origin/HEAD again.
+    git(repo, "config", "remote.origin.followRemoteHEAD", "never")
+    assert cleanup_plan(wt, [])["summary"].endswith(f"branch {fate}?")
+
+
+def test_clean_deletes_a_branchs_settings_with_it_and_no_others(repo):
+    wt = pushed_worktree(repo, "ABC-33")
+    git(repo, "merge", "-q", "feature/ABC-33")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "config", "branch.feature/ABC-33.description", "Fix login crash")
+    git(repo, "config", "branch.feature/ABC-3.description", "Dark mode")
+    do_cleanup(cleanup_plan(wt, []))
+    assert git(repo, "config", "--get-regexp", "^branch.feature") == "branch.feature/ABC-3.description Dark mode"
+
+
+@pytest.mark.parametrize("setting", ["protocol.file.allow never", "protocol.allow never", "fetch.writeCommitGraph true", "fetch.pruneTags true"])
+def test_clean_deletes_only_the_merged_branch_whatever_the_settings(repo, setting):
+    wt, _, _ = create_worktree(str(repo), "ABC-36")
+    git(repo, "tag", "mine")
+    git(repo, "branch", "other")
+    git(repo, "config", *setting.split())
+    refs = git(repo, "for-each-ref").splitlines()
+    assert do_cleanup(cleanup_plan(wt, [])) == "Removed ABC-36, branch feature/ABC-36 deleted."
+    assert git(repo, "for-each-ref").splitlines() == [r for r in refs if "feature/ABC-36" not in r]
+    assert not (repo / ".git" / "objects" / "info" / "commit-graphs").exists()
+
+
+@pytest.mark.parametrize("use", ["checkout", "rebase", "bisect"])
+def test_clean_keeps_a_merged_branch_that_another_worktree_uses_too(repo, tmp_path, monkeypatch, use):
+    commit(repo, "other.txt")
+    git(repo, "push", "-q", "origin", "main")
+    wt, twin = create_worktree(str(repo), "ABC-34")[0], tmp_path / "twin"
+    git(repo, "worktree", "add", "-q", "--force", str(twin), "feature/ABC-34")
+    if use == "rebase":
+        monkeypatch.setenv("GIT_SEQUENCE_EDITOR", "echo break >")
+        git(twin, "rebase", "-q", "-i", "HEAD~")
+    elif use == "bisect":
+        git(twin, "bisect", "start", "HEAD", "HEAD~")
+        git(twin, "checkout", "-q", "--detach")
+    assert do_cleanup(cleanup_plan(wt, [])).startswith("Removed ABC-34, branch feature/ABC-34 kept (")
+    assert exists(repo, "refs/heads/feature/ABC-34")
+    if use == "rebase":
+        git(twin, "rebase", "--continue")
+    assert branch_of(twin) == ("" if use == "bisect" else "feature/ABC-34")
+
+
 def test_a_branch_merged_into_the_default_branch_counts_as_merged_once_gone(repo):
     wt = pushed_worktree(repo, "ABC-13")
     git(repo, "merge", "-q", "--no-ff", "-m", "merge", "feature/ABC-13")

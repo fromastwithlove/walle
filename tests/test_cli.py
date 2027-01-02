@@ -1,5 +1,6 @@
 import pytest
 
+from conftest import commit, git
 from walle import cli
 
 
@@ -11,6 +12,34 @@ def test_new_and_clean_make_and_remove_a_worktree(repo, monkeypatch, capsys):
     assert wt.is_dir() and "feature/APP-123-fix-login-crash" in capsys.readouterr().out
     cli.cmd_clean("APP-123", yes=True)
     assert not wt.exists() and "Removed APP-123" in capsys.readouterr().out
+
+
+@pytest.fixture(params=["name", "path"])
+def clean(request, repo, monkeypatch, capsys):
+    """walle clean on .worktrees/APP-123, by its name in the repo or by its path from outside; what it said."""
+    monkeypatch.setattr(cli, "all_sessions", lambda: [])
+    monkeypatch.chdir(repo if request.param == "name" else repo.parent)
+
+    def run(yes, answer=lambda: "y"):
+        monkeypatch.setattr("builtins.input", lambda question: answer())
+        capsys.readouterr()
+        try:
+            cli.cmd_clean("APP-123" if request.param == "name" else "app/.worktrees/APP-123", yes)
+        except SystemExit as e:
+            return capsys.readouterr().out + str(e)
+        return capsys.readouterr().out
+    return run
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_clean_keeps_an_unmerged_branch_a_tag_shares_its_name_with(repo, clean, yes):
+    wt = repo / ".worktrees" / "APP-123"
+    git(repo, "worktree", "add", "-q", "-b", "v1", str(wt))
+    commit(wt, "work.txt")
+    git(repo, "tag", "v1", "main")
+    said = clean(yes)
+    assert "branch kept (not merged)?" in said and "Removed APP-123, branch v1 kept." in said
+    assert git(repo, "for-each-ref", "refs/heads/v1") and not wt.exists()
 
 
 def test_the_list_opens_what_you_pick(monkeypatch):
