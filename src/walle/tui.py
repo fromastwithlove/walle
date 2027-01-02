@@ -255,7 +255,7 @@ def done_line(name, done, git, live):
     out = [(f"{name} ", "muted", False), (done["word"], "done" if done["word"] == "done" else "muted", False)]
     if done.get("at"):
         out.append((f" {ago(done['at'])}", "muted", False))
-    if git and not changed_files(git) and not live:
+    if git and not git["detached"] and not changed_files(git) and not live:
         out += [("  ", "rule", True), ("⌫ removes the worktree", "label", False)]
     return out
 
@@ -865,7 +865,7 @@ def tui():
                     branch.append((f"  ↑{g['ahead']}", C["sync"], False))
                 if g["behind"]:
                     branch.append((f"  ↓{g['behind']}", C["sync"], False))
-                if not g["upstream"] and not g["branch"].startswith("detached"):
+                if not g["upstream"] and not g["detached"]:
                     branch.append(("  not pushed yet", C["muted"], False))
                 for key, icon, colour in (("conflicts", "✖", "conflict"), ("staged", "+", "staged"),
                                           ("modified", "✎", "dirty"), ("deleted", "✘", "deleted"),
