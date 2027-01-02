@@ -250,6 +250,8 @@ A worktree without a branch (a detached checkout) goes only if a branch, a tag
 or a remote branch has its last commit, as of the last fetch; otherwise make a
 branch there first, with
 .Ql git branch NAME .
+In the middle of a rebase any worktree stays, as the commits still to come may
+be nowhere else: finish or abort that first.
 .It Cm list
 Print all sessions, or with
 .Fl -project

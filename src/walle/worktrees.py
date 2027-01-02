@@ -533,6 +533,13 @@ def clean_state(wt):
     return g
 
 
+def keep_rebase(name, git_dir):
+    """WalleError when a rebase is under way in the worktree name: it can hold commits that nothing else has."""
+    # rebase-apply alone can also be a `git am`.
+    if any(os.path.exists(os.path.join(git_dir, d)) for d in ("rebase-merge", "rebase-apply/rebasing")):
+        raise WalleError(f"{name} is in the middle of a rebase; finish or abort it first.")
+
+
 def keep_lone_commit(wt, commit):
     """WalleError unless a branch, a tag or a remote branch has commit, the last one of the detached worktree at wt."""
     name, how = Path(wt).name, "make one there first: git branch NAME"
@@ -558,6 +565,7 @@ def cleanup_plan(folder, sessions, run=git):
     name = Path(wt).name
     mine = ended_sessions(wt, sessions)
     g = clean_state(wt)
+    keep_rebase(name, git_dir)
     branch = None if g["detached"] else g["branch"]
     if not branch:
         keep_lone_commit(wt, g["oid"])
@@ -577,7 +585,7 @@ def cleanup_plan(folder, sessions, run=git):
         parts.append(f"{len(mine)} session(s) to the Trash")
     if branch:
         parts.append(f"branch {'deleted' if delete else 'kept'} ({why})")
-    return {"root": root, "wt": wt, "name": name, "branch": branch, "delete_branch": delete, "oid": g["oid"],
+    return {"root": root, "git_dir": git_dir, "wt": wt, "name": name, "branch": branch, "delete_branch": delete, "oid": g["oid"],
             "caches": caches, "sessions": mine, "summary": f"Remove {name}: " + ", ".join(parts) + "?"}
 
 
@@ -587,6 +595,7 @@ def do_cleanup(plan):
     g = clean_state(plan["wt"])
     if plan["branch"] != (None if g["detached"] else g["branch"]):
         raise WalleError(f"{plan['name']} changed since the check.")
+    keep_rebase(plan["name"], plan["git_dir"])
     if g["detached"]:
         keep_lone_commit(plan["wt"], g["oid"])
     r = git(plan["root"], "worktree", "remove", plan["wt"])

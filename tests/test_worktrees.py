@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -679,16 +680,73 @@ def test_clean_keeps_a_detached_worktree_whose_last_commit_is_nowhere_else(detac
     assert (detached / "work.txt").exists()
 
 
-def test_the_command_a_refusal_names_keeps_the_commit_also_during_a_rebase(repo, detached, monkeypatch):
+def test_the_command_a_refusal_names_keeps_the_commit_also_where_git_lets_nobody_switch(repo, detached):
     commit(detached, "work.txt")
-    commit(detached, "more.txt")
-    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", "echo break >")
-    git(detached, "rebase", "-q", "-i", "HEAD~")
+    commit(repo, "other.txt")
+    git(detached, "cherry-pick", "main")
+    with pytest.raises(subprocess.CalledProcessError):  # it has that already, so git stops to ask
+        git(detached, "cherry-pick", "main")
     lone = git(detached, "rev-parse", "HEAD")
     command = refused(cleanup_plan, str(detached), []).rpartition("first: git ")[2]
     git(detached, *command.replace("NAME", "kept").split())
     assert do_cleanup(cleanup_plan(str(detached), [])) == "Removed try."
     assert git(repo, "rev-parse", "refs/heads/kept") == lone
+
+
+REBASING = "try is in the middle of a rebase; finish or abort it first."
+
+
+def stop_a_rebase(repo, wt, monkeypatch, how):
+    """Two commits in wt, and a rebase of them onto a newer main that has stopped, with nothing uncommitted."""
+    commit(wt, "one.txt")
+    commit(wt, "two.txt")
+    commit(repo, "one.txt" if how == "--apply" else "other.txt", "another one")
+    if how == "--apply":
+        with pytest.raises(subprocess.CalledProcessError):
+            git(wt, "rebase", "--apply", "main")
+        git(wt, "reset", "-q", "--hard")
+    else:
+        line = 1 if how == "before the first commit" else 2
+        monkeypatch.setenv("GIT_SEQUENCE_EDITOR", f"{sys.executable} -c 'import sys; p = sys.argv[1]; "
+                           f"t = open(p).readlines(); t.insert({line - 1}, \"break\\n\"); open(p, \"w\").writelines(t)'")
+        git(wt, "rebase", "-q", "-i", "main")
+
+
+@pytest.mark.parametrize("how", ["before the first commit", "after the first commit", "--apply"])
+@pytest.mark.parametrize("when", ["before walle asks", "while it asks"])
+def test_clean_keeps_a_detached_worktree_in_the_middle_of_a_rebase(repo, detached, monkeypatch, how, when):
+    plan = when == "while it asks" and cleanup_plan(str(detached), [])
+    stop_a_rebase(repo, detached, monkeypatch, how)
+    assert refused(*((do_cleanup, plan) if plan else (cleanup_plan, str(detached), []))) == REBASING
+    git(detached, "branch", "kept")
+    assert refused(cleanup_plan, str(detached), []) == REBASING
+    git(detached, "rebase", "--abort")
+    assert (detached / "two.txt").exists()
+    assert refused(cleanup_plan, str(detached), []) == UNKEPT
+    git(detached, "branch", "whole")
+    assert do_cleanup(cleanup_plan(str(detached), [])) == "Removed try."
+
+
+@pytest.mark.parametrize("when", ["before walle asks", "while it asks"])
+def test_clean_keeps_a_worktree_in_the_middle_of_a_rebase_on_a_branch_made_there(repo, detached, monkeypatch, when):
+    stop_a_rebase(repo, detached, monkeypatch, "after the first commit")
+    git(detached, "checkout", "-q", "-b", "kept")
+    if when == "while it asks":
+        todo = git(detached, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")
+        os.rename(todo, todo + ".away")
+        plan = cleanup_plan(str(detached), [])
+        os.rename(todo + ".away", todo)
+        assert refused(do_cleanup, plan) == REBASING
+    assert refused(cleanup_plan, str(detached), []) == REBASING
+    assert detached.exists()
+
+
+def test_clean_keeps_a_worktree_whose_branch_is_in_the_middle_of_a_rebase(repo, detached, monkeypatch):
+    git(detached, "switch", "-q", "-c", "topic")
+    plan = cleanup_plan(str(detached), [])
+    stop_a_rebase(repo, detached, monkeypatch, "before the first commit")
+    assert refused(cleanup_plan, str(detached), []) == REBASING
+    assert refused(do_cleanup, plan) == "try changed since the check."
 
 
 def test_a_reflog_a_stash_and_another_detached_worktree_do_not_keep_a_commit(repo, detached, tmp_path):
