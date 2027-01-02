@@ -12,7 +12,7 @@ This file holds what's always true. The rest is loaded where it's needed:
 
 - **Before you start on an issue, a bug fix or a feature, use the `work-on-issue` skill.** Before you create or edit an issue, use `write-issue`. Their steps aren't optional, however small the change.
 - `.claude/rules/` has the rules for parts of the code: `deleting.md`, `speed.md`, `screen.md`, `tests.md`. They load when you read or change a matching file with Read, Edit or Write, or read one with `cat` or `head`, but not when a shell command such as `sed -i` changes it: read them yourself before you start.
-- `.claude/agents/reviewer.md` is the sceptical reviewer, `docs/decisions/` has what was decided and why.
+- `.claude/agents/reviewer.md` is the sceptical reviewer, `docs/decisions/` has what was decided and why, and `docs/known-limits.md` the rare cases that stay as they are: don't file or fix those.
 
 ## Always, ask first, never
 
