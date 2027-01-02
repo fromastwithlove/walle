@@ -581,6 +581,188 @@ def test_checking_origin_is_quiet_offline_without_origin_and_outside_git(repo, t
     assert capfd.readouterr() == ("", "")
 
 
+# ---------- your own branches and tags ----------
+
+CLEAN = {"walle clean": worktrees.git, "the list's backspace": worktrees.quiet_git}
+FETCHES = {"walle new": lambda repo, wt: create_worktree(str(repo), "ABC-99")[2],
+           **{way: lambda repo, wt, run=run: [cleanup_plan(wt, [], run)["summary"]] for way, run in CLEAN.items()}}
+every_fetch = pytest.mark.parametrize("fetch", FETCHES.values(), ids=FETCHES)
+
+
+def refs(repo, *where):
+    """ref -> commit, without the branch that `walle new` makes."""
+    rows = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", *where).splitlines()
+    return {ref: oid for ref, oid in map(str.split, rows) if not ref.endswith("/ABC-99")}
+
+
+def own_commit(repo, text):
+    """A commit that no branch, tag or remote has yet."""
+    return git(repo, "commit-tree", "-p", "HEAD", "-m", text, "HEAD^{tree}")
+
+
+def set_fetch(repo, *settings):
+    git(repo, "config", "--unset-all", "remote.origin.fetch")
+    for setting in settings:
+        git(repo, "config", "--add", "remote.origin.fetch", setting)
+
+
+ALL = "+refs/heads/*:refs/remotes/origin/*"
+
+
+def test_the_check_keeps_a_local_branch_that_a_fetch_setting_writes_to(repo):
+    pushed_worktree(repo, "ABC-30")
+    merge_on_the_host(repo, "ABC-30", "squash")
+    set_fetch(repo, "+refs/heads/feature/ABC-30:refs/heads/mirror/review", "+refs/heads/main:refs/heads/mirror/main")
+    for name in ("review", "main"):
+        git(repo, "branch", f"mirror/{name}", own_commit(repo, name))
+    git(repo, "worktree", "add", "-q", str(repo / ".worktrees" / "review"), "mirror/review")
+    before = refs(repo)
+    prune_deleted(str(repo))
+    assert refs(repo) == before
+
+
+def test_the_check_fetches_the_default_branch_into_origins_own_ref_only(repo):
+    wt = pushed_worktree(repo, "ABC-31")
+    merge_on_the_host(repo, "ABC-31", "squash")
+    set_fetch(repo, ALL, "+refs/heads/main:refs/heads/mirror/main")
+    git(repo, "branch", "mirror/main", own_commit(repo, "mine"))
+    before = refs(repo, "refs/heads")
+    assert prune_deleted(str(repo))
+    assert refs(repo, "refs/heads") == before
+    assert worktrees.git_state(wt)["gone"] and worktrees.merged(wt, "feature/ABC-31")
+
+
+def test_the_check_keeps_the_branch_an_origin_ref_points_to(repo):
+    pushed_worktree(repo, "ABC-32")
+    merge_on_the_host(repo, "ABC-32", "squash")
+    git(repo, "branch", "mine", own_commit(repo, "mine"))
+    git(repo, "symbolic-ref", "refs/remotes/origin/feature/ABC-32", "refs/heads/mine")
+    before = refs(repo, "refs/heads")
+    prune_deleted(str(repo))
+    assert refs(repo, "refs/heads") == before
+
+
+def test_the_check_keeps_an_origin_ref_that_moved_meanwhile(repo, monkeypatch):
+    wt = pushed_worktree(repo, "ABC-33")
+    merge_on_the_host(repo, "ABC-33", "squash")
+    run, theirs = worktrees.quiet_git, own_commit(repo, "theirs")
+
+    def fetched_meanwhile(root, *args, **options):
+        r = run(root, *args, **options)
+        if "--dry-run" in args:
+            git(repo, "update-ref", "refs/remotes/origin/feature/ABC-33", theirs)
+        return r
+    monkeypatch.setattr(worktrees, "quiet_git", fetched_meanwhile)
+    assert not prune_deleted(str(repo))
+    assert git(repo, "rev-parse", "origin/feature/ABC-33") == theirs and not worktrees.git_state(wt)["gone"]
+
+
+def test_the_check_leaves_a_default_branch_alone_that_the_setting_leaves_out(repo):
+    wt = pushed_worktree(repo, "ABC-34")
+    merge_on_the_host(repo, "ABC-34", "squash")
+    set_fetch(repo, "+refs/heads/feature/*:refs/remotes/origin/feature/*")
+    before = git(repo, "rev-parse", "origin/main")
+    assert prune_deleted(str(repo))
+    assert worktrees.git_state(wt)["gone"] and git(repo, "rev-parse", "origin/main") == before
+
+
+@pytest.mark.parametrize("name, value", [
+    ("remote.origin.fetch", "+refs/heads/*:refs/heads/mirror/*"), ("remote.origin.fetch", "+refs/tags/*:refs/tags/*"),
+    ("fetch.pruneTags", "true"), ("remote.origin.pruneTags", "true"),
+])
+@every_fetch
+def test_a_fetch_keeps_your_own_branches_and_tags(repo, fetch, name, value):
+    wt = pushed_worktree(repo, "ABC-35")
+    merge_on_the_host(repo, "ABC-35", "squash")
+    git(repo, "push", "-q", "origin", "main:refs/tags/v1")
+    for ref in ("heads/mirror/mine", "heads/mirror/main", "tags/mine", "tags/v1"):
+        git(repo, "update-ref", f"refs/{ref}", own_commit(repo, ref))
+    git(repo, "config", "--add", name, value)
+    before = refs(repo, "refs/heads", "refs/tags")
+    fetch(repo, wt)
+    assert refs(repo, "refs/heads", "refs/tags") == before
+    assert set(refs(repo, "refs/remotes/origin")) == {"refs/remotes/origin/HEAD", "refs/remotes/origin/main"}
+    assert git(repo, "rev-parse", "origin/main") == git(repo.parent / "host", "rev-parse", "main")
+
+
+@every_fetch
+def test_without_a_setting_for_origins_refs_nothing_is_fetched_or_said(repo, tmp_path, fetch):
+    wt = pushed_worktree(repo, "ABC-36")
+    set_fetch(repo, "+refs/heads/*:refs/heads/mirror/*", "^refs/heads/tmp/*")
+    git(repo, "branch", "mirror/mine", own_commit(repo, "mine"))
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
+    before = refs(repo)
+    assert "fetch" not in " ".join(fetch(repo, wt))
+    assert refs(repo) == before
+
+
+@every_fetch
+def test_a_fetch_brings_only_the_branches_the_setting_names_and_their_new_tags(repo, fetch):
+    wt = pushed_worktree(repo, "ABC-37")
+    merge_on_the_host(repo, "ABC-37", "squash")
+    host = repo.parent / "host"
+    git(host, "tag", "v2")
+    git(host, "push", "-q", "origin", "main:tmp/a", "main:other", "v2")
+    set_fetch(repo, ALL, "^refs/heads/tmp/*")
+    fetch(repo, wt)
+    assert set(refs(repo, "refs/remotes/origin", "refs/tags")) == {
+        "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/other", "refs/tags/v2"}
+
+
+@every_fetch
+def test_a_fetch_leaves_out_what_a_narrow_setting_does_not_name(repo, fetch):
+    wt = pushed_worktree(repo, "ABC-38")
+    merge_on_the_host(repo, "ABC-38", "squash")
+    set_fetch(repo, "+refs/heads/feature/*:refs/remotes/origin/feature/*")
+    before = git(repo, "rev-parse", "origin/main")
+    fetch(repo, wt)
+    assert set(refs(repo, "refs/remotes/origin")) == {"refs/remotes/origin/HEAD", "refs/remotes/origin/main"}
+    assert git(repo, "rev-parse", "origin/main") == before
+
+
+@every_fetch
+def test_a_fetch_sets_a_missing_origin_head(repo, fetch):
+    wt = pushed_worktree(repo, "ABC-39")
+    git(repo, "remote", "set-head", "origin", "--delete")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "not pushed")
+    said = " ".join(fetch(repo, wt))
+    assert git(repo, "symbolic-ref", "refs/remotes/origin/HEAD") == "refs/remotes/origin/main"
+    assert "from HEAD" not in said
+
+
+@every_fetch
+def test_a_fetch_leaves_origin_head_out_when_git_is_told_to(repo, fetch):
+    wt = pushed_worktree(repo, "ABC-40")
+    git(repo, "remote", "set-head", "origin", "--delete")
+    git(repo, "config", "remote.origin.followRemoteHEAD", "never")
+    fetch(repo, wt)
+    assert worktrees.default_branch(repo) == ""
+
+
+@every_fetch
+def test_a_fetch_keeps_your_own_tags_and_branches_in_a_submodule(repo, tmp_path, monkeypatch, fetch):
+    (tmp_path / "gitconfig").write_text("[protocol \"file\"]\nallow = always\n[fetch]\npruneTags = true\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    lib = tmp_path / "lib"
+    git(tmp_path, "init", "-q", "-b", "main", str(lib))
+    commit(lib, "a.txt")
+    git(repo, "submodule", "--quiet", "add", str(lib), "lib")
+    git(repo, "commit", "-qm", "lib")
+    git(repo, "push", "-q", "origin", "main")
+    wt = pushed_worktree(repo, "ABC-41")
+    git(tmp_path, "clone", "-q", "--recurse-submodules", str(tmp_path / "origin.git"), "host")
+    commit(lib, "b.txt")
+    git(tmp_path / "host" / "lib", "pull", "-q", "origin", "main")
+    git(tmp_path / "host", "commit", "-qam", "newer lib")
+    git(tmp_path / "host", "push", "-q")
+    git(repo / "lib", "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/mirror/*")
+    for ref in ("heads/mirror/mine", "tags/mine"):
+        git(repo / "lib", "update-ref", f"refs/{ref}", own_commit(repo / "lib", ref))
+    before = refs(repo / "lib")
+    fetch(repo, wt)
+    assert refs(repo / "lib") == before and git(repo, "rev-parse", "origin/main") == git(tmp_path / "host", "rev-parse", "main")
+
+
 def script(path, text):
     path.write_text(f"#!{sys.executable}\n{text}")
     path.chmod(0o755)

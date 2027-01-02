@@ -691,6 +691,16 @@ and whatever
 .Pa .worktreeinclude
 lists.
 .Pp
+When it makes or removes a worktree, walle fetches only with the
+.Ql remote.origin.fetch
+settings that write to
+.Ql refs/remotes/origin/ ,
+so your own branches and tags stay as they are; without such a setting it
+doesn't fetch.
+It doesn't fetch submodules either;
+.Ql git submodule update
+gets what they miss.
+.Pp
 A git-ignored
 .Pa vendor/bundle
 is linked to the main checkout's, so
