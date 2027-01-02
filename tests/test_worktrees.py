@@ -656,7 +656,7 @@ def test_the_checks_of_a_row_never_lock_the_index(repo):
 
 # ---------- cleaning a worktree without a branch ----------
 
-UNKEPT = "try has a commit that no branch has; make one there first: git switch -c NAME"
+UNKEPT = "try has a commit that no branch has; make one there first: git branch NAME"
 
 
 @pytest.fixture
@@ -677,6 +677,18 @@ def test_clean_keeps_a_detached_worktree_whose_last_commit_is_nowhere_else(detac
     commit(detached, "work.txt")
     assert refused(cleanup_plan, str(detached), []) == UNKEPT
     assert (detached / "work.txt").exists()
+
+
+def test_the_command_a_refusal_names_keeps_the_commit_also_during_a_rebase(repo, detached, monkeypatch):
+    commit(detached, "work.txt")
+    commit(detached, "more.txt")
+    monkeypatch.setenv("GIT_SEQUENCE_EDITOR", "echo break >")
+    git(detached, "rebase", "-q", "-i", "HEAD~")
+    lone = git(detached, "rev-parse", "HEAD")
+    command = refused(cleanup_plan, str(detached), []).rpartition("first: git ")[2]
+    git(detached, *command.replace("NAME", "kept").split())
+    assert do_cleanup(cleanup_plan(str(detached), [])) == "Removed try."
+    assert git(repo, "rev-parse", "refs/heads/kept") == lone
 
 
 def test_a_reflog_a_stash_and_another_detached_worktree_do_not_keep_a_commit(repo, detached, tmp_path):

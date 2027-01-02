@@ -535,7 +535,7 @@ def clean_state(wt):
 
 def keep_lone_commit(wt, commit):
     """WalleError unless a branch, a tag or a remote branch has commit, the last one of the detached worktree at wt."""
-    name, how = Path(wt).name, "make one there first: git switch -c NAME"
+    name, how = Path(wt).name, "make one there first: git branch NAME"
     try:
         alone = ask_git(wt, "rev-list", "-1", commit, "--not", "--branches", "--tags", "--remotes")
     except CantTell:

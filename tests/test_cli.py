@@ -47,7 +47,7 @@ def test_clean_keeps_a_detached_worktree_with_a_commit_no_branch_has(repo, clean
     wt = repo / ".worktrees" / "APP-123"
     git(repo, "worktree", "add", "-q", "--detach", str(wt))
     commit(wt, "work.txt")
-    assert clean(yes) == "walle: APP-123 has a commit that no branch has; make one there first: git switch -c NAME"
+    assert clean(yes) == "walle: APP-123 has a commit that no branch has; make one there first: git branch NAME"
     assert (wt / "work.txt").exists()
 
 
@@ -55,7 +55,7 @@ def test_clean_keeps_a_detached_worktree_that_gets_a_commit_while_it_asks(repo, 
     wt = repo / ".worktrees" / "APP-123"
     git(repo, "worktree", "add", "-q", "--detach", str(wt))
     said = clean(False, lambda: commit(wt, "work.txt") or "y")
-    assert said.splitlines()[-1] == "walle: APP-123 has a commit that no branch has; make one there first: git switch -c NAME"
+    assert said.splitlines()[-1] == "walle: APP-123 has a commit that no branch has; make one there first: git branch NAME"
     assert (wt / "work.txt").exists()
 
 

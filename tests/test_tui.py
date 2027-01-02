@@ -978,13 +978,13 @@ def test_the_list_keeps_an_unmerged_branch_a_tag_shares_its_name_with(real_remov
 def test_the_list_says_in_full_on_a_narrow_screen_that_a_detached_worktrees_commit_is_nowhere_else(real_removal, workspace, repo):
     real_removal.add("--detach", "main")
     workspace.columns = 36
-    refusal = "GH-3 has a commit that no branch has; make one there first: git switch -c NAME"
+    refusal = "GH-3 has a commit that no branch has; make one there first: git branch NAME"
     said = lambda screen: refusal in " ".join(screen.split())
     # It's there in time: the message goes with the next key.
     real_removal.run(("Remove GH-3: folder? y/n", lambda: commit(real_removal.folder, "work.txt")), ("Remove GH-3: folder? y/n", "y"),
-                     ("switch -c NAME", None))
+                     ("NAME", None))
     assert said(workspace.screen)
-    real_removal.run(("switch -c NAME", None))
+    real_removal.run(("NAME", None))
     assert said(workspace.screen)
     assert (real_removal.folder / "work.txt").exists()
 
